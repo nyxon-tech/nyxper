@@ -1,0 +1,100 @@
+/// The nonlinearities, as plain loops LLVM turns into vector code.
+namespace nyxper
+
+/// `2^i * 2^f` with `f` in -0.5..0.5 and the series up to its sixth power (relative error about 2e-7).
+@inline(always)
+@overflow(wrap)
+pub fn fast_exp(x: f32) -> f32 {
+    let t = (x * 1.442695).max(-126.0).min(126.0)
+    let i = (t + 12582912.0) - 12582912.0
+    let f = t - i
+    let p = 1.0 + f * (0.6931472 + f * (0.2402265 + f * (0.05550411 + f * (0.009618129 + f * (0.001333355 + f * 0.0001540353)))))
+    std.f32.from_bits(((i + 8388735.0).to_bits() - 0x4b00_0000) << 23) * p
+}
+
+/// `ln x` for a normal `x > 0`.
+@inline(always)
+@overflow(wrap)
+pub fn fast_ln(x: f32) -> f32 {
+    let b = x.to_bits()
+    let e = (b - 0x3f35_04f3).to_i32() >> 23
+    let m = std.f32.from_bits(b - (e.to_u32() << 23))
+    let s = (m - 1.0) / (m + 1.0)
+    let z = s * s
+    e.to_f32() * 0.6931472 + s * (2.0 + z * (0.6666667 + z * (0.4 + z * (0.2857143 + z * (0.22222222 + z * 0.18181819)))))
+}
+
+@inline(always)
+pub fn sigmoid(x: f32) -> f32 { 1.0 / (1.0 + fast_exp(-x)) }
+
+pub fn silu(mut x: [f32]) { for i in 0..x.len() { x[i] = x[i] * sigmoid(x[i]) } }
+
+pub fn sigmoids(mut x: [f32]) { for i in 0..x.len() { x[i] = sigmoid(x[i]) } }
+
+/// `0.25 * softplus(4x - 1) - 0.08x - 0.07831542`
+pub fn swash(mut x: [f32]) {
+    for i in 0..x.len() {
+        let v = 4.0 * x[i] - 1.0
+        x[i] = 0.25 * (v.max(0.0) + fast_ln(1.0 + fast_exp(-v.abs()))) - 0.08 * x[i] - 0.07831542
+    }
+}
+
+/// `softplus(x - shift) - 0.08x - low`
+pub fn swoosh(mut x: [f32], shift: f32, low: f32) {
+    for i in 0..x.len() {
+        let v = x[i] - shift
+        x[i] = v.max(0.0) + fast_ln(1.0 + fast_exp(-v.abs())) - 0.08 * x[i] - low
+    }
+}
+
+/// tanh
+@inline(always)
+pub fn squash(x: f32) -> f32 {
+    let e = fast_exp(2.0 * x.max(-9.0).min(9.0))
+    (e - 1.0) / (e + 1.0)
+}
+
+/// `y += s * x`
+@inline
+pub fn axpy(mut y: [f32], s: f32, x: [f32]) requires y.len() == x.len() { for i in 0..y.len() { y[i] = y[i] + s * x[i] } }
+
+/// The mean of the squares.
+pub fn power(x: [f32]) -> f32 requires x.len() % 8 == 0 {
+    let a = std.simd.f32x8.splat(0.0)
+    for i in 0..x.len() / 8 {
+        let v = std.simd.f32x8.load_slice(x, i * 8)
+        a = mla(v, v, a)
+    }
+    std.simd.f32x8.reduce_add(a) / x.len().to_f32()
+}
+
+/// The largest value's index in `x[from..]`.
+pub fn argmax(x: [f32], from: u64) -> u64 {
+    let best = from
+    for i in from..x.len() { if x[i] > x[best] { best = i } }
+    best
+}
+
+/// `y += a * b`
+@inline
+pub fn mul_add(mut y: [f32], a: [f32], b: [f32]) requires y.len() == a.len() && y.len() == b.len() {
+    for i in 0..y.len() { y[i] = y[i] + a[i] * b[i] }
+}
+
+/// `y += x`
+@inline
+pub fn add(mut y: [f32], x: [f32]) requires y.len() <= x.len() { for i in 0..y.len() { y[i] = y[i] + x[i] } }
+
+/// `y = x`, keeping `y`'s storage.
+pub fn copy_to(mut y: Vec<f32>, x: [f32]) {
+    fit(mut y, x.len(), 0.0)
+    let _ = std.slice.copy_from(mut y.view_of_mut(), x)
+}
+
+test "exp, ln and sigmoid agree with the library" {
+    for i in 0..2000 {
+        let x = i.to_f32() * 0.01 - 10.0
+        assert (fast_exp(x) / x.exp() - 1.0).abs() < 0.000001
+        assert (fast_ln(x.exp()) - x).abs() < 0.000002
+    }
+}

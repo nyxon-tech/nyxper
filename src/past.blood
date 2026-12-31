@@ -1,0 +1,176 @@
+/// Second thoughts. A word that was hard to hear is often said again and heard well: then the older line is listened
+/// to once more at that one place, with that word in mind, and changed when the sound agrees. It works the other way
+/// round too, from an older line to the newest one. Nothing changes on spelling alone.
+namespace nyxper
+
+/// Lines of one person that can still change.
+const KEPT: u64 = 12
+/// A word is doubtful when its least likely piece is below the first of these, and a witness when it is above the
+/// second (natural logarithms).
+const DOUBTFUL: f32 = -0.3
+const WITNESS: f32 = -0.35
+/// How much worse than the old word the new one may fit the sound: it was said a moment ago, which counts for it.
+const GRACE: f32 = 4.0
+/// Pieces after the word that both ways through the sound go on with, and the frames (40 ms) looked at before it.
+const ONWARD: u64 = 3
+const BACK: u64 = 12
+const NEVER: f32 = -1000000000.0
+
+struct Line { id: u32, lang: u64, tokens: Vec<Token>, sure: Vec<f32>, sound: Vec<f32> }
+
+/// A word of a line: its pieces, its letters, and how sure the least likely piece was.
+struct Spot { from: u64, to: u64, key: str, sure: f32 }
+
+pub struct Past { lines: Vec<Line> }
+
+pub fn Past.new() -> Past { Past { lines: [] } }
+
+/// Hears a finished utterance as a whole: its text, and the earlier lines that are understood differently now.
+pub fn Past.hear(mut p: Past, m: Model, mut w: Whole, lang: u64, id: u32, x: [f32], mut again: Vec<(u32, str)>) -> str requires x.len() <= 480000 && lang < m.langs.len() {
+    let tokens = w.hear(m, lang, x)
+    let sound: Vec<f32> = []
+    let t = if tokens.len() > 0 { w.rows.len() / E } else { 0 }
+    fit(mut sound, t * E, 0.0)
+    if t > 0 { m.dec.from_enc.apply(w.rows, t, mut sound.view_of_mut()) }
+    let line = Line { id, lang, sure: m.dec.sureness(lang, tokens, sound), tokens, sound }
+    let itself = line.clone()
+    let _ = learn(m, mut line, itself)
+    for i in 0..p.lines.len() {
+        if p.lines[i].lang != lang { continue }
+        let old = p.lines[i].clone()
+        if learn(m, mut old, line) {
+            again.push((old.id, m.text(old.tokens)))
+            p.lines[i] = old.clone()
+        }
+        let _ = learn(m, mut line, old)
+    }
+    let text = m.text(line.tokens)
+    if t > 0 { p.lines.push(line) }
+    if p.lines.len() > KEPT { p.lines.drop_front(1) }
+    text
+}
+
+/// Puts words of `good` where `bad` was not sure and its sound allows them.
+priv fn learn(m: Model, mut bad: Line, good: Line) -> bool {
+    let known = spots(m, good)
+    let changed = false
+    let i: u64 = 0
+    let words = spots(m, bad)
+    while i < words.len() {
+        let best: Option<(u64, u64, u64)> = .None
+        let most = -GRACE
+        if words[i].sure < DOUBTFUL {
+            // the word alone, with the one after it, with the one before it
+            for (a, b) in [(i, i), (i, i + 1), (if i > 0 { i - 1 } else { 0 }, i)] {
+                if b >= words.len() || (a == b && a != i) { continue }
+                let was = if a == b { words[a].key.clone() } else { "${words[a].key}${words[b].key}" }
+                if letters(was).len() < 3 { continue }
+                for g in 0..known.len() {
+                    if known[g].sure < WITNESS || letters(known[g].key).len() < 4 || was.contains(known[g].key) || !akin(was, known[g].key) { continue }
+                    let gain = m.compare(bad, words[a].from, words[b].to, good.tokens.view_of()[known[g].from..known[g].to])
+                    if gain > most {
+                        most = gain
+                        best = .Some((a, b, g))
+                    }
+                }
+            }
+        }
+        if best is .Some((a, b, g)) {
+            bad.put(words[a].from, words[b].to, good.tokens.view_of()[known[g].from..known[g].to])
+            words = spots(m, bad)
+            changed = true
+            i = a
+        }
+        i += 1
+    }
+    changed
+}
+
+/// How much better the sound of a line fits `say` than the pieces `from` to `to` it was heard as.
+priv fn Model.compare(m: Model, l: Line, from: u64, to: u64, say: [Token]) -> f32 {
+    let d = DecState.new(m.dec, l.lang)
+    for k in 0..from { m.dec.take(mut d, l.tokens[k].id.to_u64()) }
+    let end = if to + ONWARD < l.tokens.len() { to + ONWARD } else { l.tokens.len() }
+    let first = l.tokens[from].frame.to_u64()
+    let begin = if from == 0 { 0 } else { l.tokens[from - 1].frame.to_u64() + 1 }
+    begin = if begin > first { first } else { if begin + BACK < first { first - BACK } else { begin } }
+    let stop = if end < l.tokens.len() { l.tokens[end].frame.to_u64() } else { l.sound.len() / E }
+    if stop <= begin { return NEVER }
+    let (old, new): (Vec<u32>, Vec<u32>) = ([], [])
+    for k in from..to { old.push(l.tokens[k].id) }
+    for k in say { new.push(k.id) }
+    for k in to..end {
+        old.push(l.tokens[k].id)
+        new.push(l.tokens[k].id)
+    }
+    m.dec.weigh(d, l.sound, begin, stop, new) - m.dec.weigh(d, l.sound, begin, stop, old)
+}
+
+priv fn Line.put(mut l: Line, from: u64, to: u64, say: [Token]) {
+    let (tokens, sure): (Vec<Token>, Vec<f32>) = ([], [])
+    let (a, z) = (l.tokens[from].frame.to_u64(), l.tokens[to - 1].frame.to_u64())
+    for k in 0..from {
+        tokens.push(l.tokens[k])
+        sure.push(l.sure[k])
+    }
+    for k in 0..say.len() {
+        tokens.push(Token { id: say[k].id, frame: (a + (z - a) * k / say.len()).to_u32() })
+        sure.push(0.0)
+    }
+    for k in to..l.tokens.len() {
+        tokens.push(l.tokens[k])
+        sure.push(l.sure[k])
+    }
+    l.tokens = tokens
+    l.sure = sure
+}
+
+priv fn spots(m: Model, l: Line) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    let i: u64 = 0
+    while i < l.tokens.len() {
+        let j = i + 1
+        while j < l.tokens.len() && !m.pieces[l.tokens[j].id.to_u64()].starts_with("▁") { j += 1 }
+        let to = j
+        while to > i && bare(m.pieces[l.tokens[to - 1].id.to_u64()]).len() == 0 { to -= 1 }
+        if to > i {
+            let sure: f32 = 0.0
+            for k in i..to { sure = sure.min(l.sure[k]) }
+            out.push(Spot { from: i, to, key: bare(m.text(l.tokens.view_of()[i..to])), sure })
+        }
+        i = j
+    }
+    out
+}
+
+priv fn letters(s: str) -> Vec<std.text.Char> {
+    let out: Vec<std.text.Char> = []
+    for c in s.chars() { out.push(c) }
+    out
+}
+
+/// Whether two words could be one word heard twice: at most half of the longer one's letters differ.
+priv fn akin(a: str, b: str) -> bool {
+    let (x, y) = (letters(a), letters(b))
+    let row: Vec<u64> = Vec.from_fn(y.len() + 1) { j => j }
+    for i in 0..x.len() {
+        let left = i + 1
+        for j in 0..y.len() {
+            let here = row[j] + (if x[i] == y[j] { 0 } else { 1 })
+            if row[j + 1] + 1 < here { here = row[j + 1] + 1 }
+            if left + 1 < here { here = left + 1 }
+            row[j] = left
+            left = here
+        }
+        row[y.len()] = left
+    }
+    row[y.len()] * 2 <= (if x.len() > y.len() { x.len() } else { y.len() })
+}
+
+test "words that sound alike are spelt alike" {
+    assert akin("بنازم", "پنازم")
+    assert akin("بنازم", "بنظرم")
+    assert akin("kubernetes", "cubanetes")
+    assert !akin("بنازم", "سلام")
+    assert !akin("", "سلام")
+}

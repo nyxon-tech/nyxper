@@ -1,0 +1,248 @@
+/// Which language is spoken: TinyASR's tinylid, the encoder of Whisper tiny with one question at its end.
+namespace nyxper
+
+const BROAD: u64 = 384
+const HEARERS: u64 = 6
+const OWN: u64 = 64
+const INNER4: u64 = 1536
+const POINTS: u64 = 400
+const TONES: u64 = 201
+
+priv struct Thought { calm: Norm, q: I8, k: I8, v: I8, o: I8, even: Norm, up: I8, down: I8 }
+
+pub struct Lid {
+    /// The languages it tells apart, as their codes, and "other".
+    pub codes: Vec<str>
+    /// The windowed Fourier transform as a matrix: 201 cosines, 201 sines.
+    dft: F32
+    mel: F32
+    near: I8
+    half: I8
+    layers: Vec<Thought>
+    last: Norm
+    ask: Vec<f32>
+    norm: Norm
+    head: F32
+}
+
+priv fn f32s(mut r: std.bytes.Reader, b: [u8], n: u64) -> Vec<f32> fails { BadModel } {
+    let at = r.pos()
+    cut(r.skip(n * 4))?
+    floats_at(b, at, n)?
+}
+
+/// The next tensor as int8 codes and a scale for every `group` of them; numbers come back as `(codes: [], scales: them, 0)`.
+priv fn codes4(mut r: std.bytes.Reader, b: [u8], rows: u64, cols: u64) -> (Vec<u8>, Vec<f32>, u64) fails { BadModel } {
+    let kind = cut(r.u8())?
+    if cut(r.u32_le())?.to_u64() != rows || cut(r.u32_le())?.to_u64() != cols { fail BadModel { what: "not a language model this engine knows" } }
+    let n = rows * cols
+    if kind == 0 { return ([], f32s(mut r, b, n)?, 0) }
+    let group = cut(r.u32_le())?.to_u64()
+    if group == 0 || cols % group != 0 || n % 2 != 0 { fail BadModel { what: "an unknown weight format" } }
+    let halves = cut(r.take(n / group * 2))?
+    let scales = Vec.from_fn(n / group) { i => std.f16.from_bits(std.bytes.load_u16_le(halves, i * 2)).to_f32() }
+    let packed = cut(r.take(n / 2))?
+    let codes: Vec<u8> = Vec.from_fn(n) { i => (((packed[i / 2] >> (i % 2 * 4).to_u8()) & 15).to_i8() - 8).to_u8() }
+    (codes, scales, group)
+}
+
+/// The next tensor as numbers.
+priv fn numbers(mut r: std.bytes.Reader, b: [u8], rows: u64, cols: u64) -> Vec<f32> fails { BadModel } {
+    let (codes, scales, group) = codes4(mut r, b, rows, cols)?
+    if group == 0 { return scales }
+    Vec.from_fn(rows * cols) { i => codes[i].to_i8().to_f32() * scales[i / group] }
+}
+
+priv fn matrix4(mut r: std.bytes.Reader, b: [u8], n: u64, k: u64, biased: bool) -> I8 fails { BadModel } {
+    let (codes, scales, group) = codes4(mut r, b, n, k)?
+    if group == 0 { fail BadModel { what: "an unknown weight format" } }
+    let bias = if biased { numbers(mut r, b, n, 1)? } else { Vec.filled(n, 0.0) }
+    I8.pack(n, k, group, codes, scales, bias)
+}
+
+priv fn norm4(mut r: std.bytes.Reader, b: [u8]) -> Norm fails { BadModel } {
+    Norm { scale: numbers(mut r, b, BROAD, 1)?, bias: numbers(mut r, b, BROAD, 1)?, least: 0.00001 }
+}
+
+pub fn Lid.read(b: [u8]) -> Lid fails { BadModel } {
+    let r = std.bytes.Reader.new(b)
+    let (mark, version) = (cut(r.u32_le())?, cut(r.u32_le())?)
+    let shape: Vec<u64> = []
+    for _ in 0..5 { shape.push(cut(r.u32_le())?.to_u64()) }
+    if mark != 0x4449_4c54 || version != 1 || shape[0] != BINS || shape[1] != BROAD || shape[2] != HEARERS || shape[3] > 32 || shape[4] > 1024 { fail BadModel { what: "not a language model this engine knows" } }
+    for _ in 0..shape[3] { if cut(r.u32_le())?.to_u64() != INNER4 { fail BadModel { what: "not a language model this engine knows" } } }
+    let codes: Vec<str> = []
+    for _ in 0..shape[4] {
+        let raw = std.text.from_utf8_lossy(cut(r.take(cut(r.u8())?.to_u64()))?)
+        // its close languages follow after a NUL
+        let end = raw.find("\0") ?? raw.len()
+        codes.push(raw[0..end].clone())
+    }
+    let pi: f64 = 3.141592653589793
+    let turn = Vec.from_fn(POINTS) { i => 2.0 * pi * i.to_f64() / 400.0 }
+    let dft: Vec<f32> = Vec.with_capacity(2 * TONES * POINTS)
+    for part in 0..2u64 {
+        for k in 0..TONES {
+            for i in 0..POINTS {
+                let a = turn[k * i % POINTS]
+                dft.push(((if part == 0 { a.cos() } else { a.sin() }) * (0.5 - 0.5 * turn[i].cos())).to_f32())
+            }
+        }
+    }
+    let mel = F32.pack(BINS, TONES, f32s(mut r, b, BINS * TONES)?, Vec.filled(BINS, 0.0))
+    let near = matrix4(mut r, b, BROAD, BINS * 3, true)?
+    let half = matrix4(mut r, b, BROAD, BROAD * 3, true)?
+    let layers: Vec<Thought> = []
+    for _ in 0..shape[3] {
+        layers.push(Thought {
+            calm: norm4(mut r, b)?
+            q: matrix4(mut r, b, BROAD, BROAD, true)?
+            k: matrix4(mut r, b, BROAD, BROAD, false)?
+            v: matrix4(mut r, b, BROAD, BROAD, true)?
+            o: matrix4(mut r, b, BROAD, BROAD, true)?
+            even: norm4(mut r, b)?
+            up: matrix4(mut r, b, INNER4, BROAD, true)?
+            down: matrix4(mut r, b, BROAD, INNER4, true)?
+        })
+    }
+    let last = norm4(mut r, b)?
+    let ask = numbers(mut r, b, 1, BROAD)?
+    // the same for every frame, so it falls out of the softmax
+    let _ = numbers(mut r, b, 1, 1)?
+    let norm = norm4(mut r, b)?
+    let head = numbers(mut r, b, codes.len(), BROAD)?
+    let n = codes.len()
+    Lid { codes, dft: F32.pack(2 * TONES, POINTS, dft, Vec.filled(2 * TONES, 0.0)), mel, near, half, layers, last, ask, norm, head: F32.pack(n, BROAD, head, numbers(mut r, b, n, 1)?) }
+}
+
+/// Whisper's log-mel energies, 80 for every 10 ms of `x`.
+priv fn Lid.mels(m: Lid, x: [f32]) -> Vec<f32> {
+    let (frames, end) = (x.len() / 160, x.len().to_i64())
+    let out: Vec<f32> = Vec.filled(frames * BINS, 0.0)
+    let at: u64 = 0
+    while at < frames {
+        let t = if at + 64 < frames { 64 } else { frames - at }
+        let w: Vec<f32> = Vec.with_capacity(t * POINTS)
+        for i in at..at + t {
+            for j in 0..POINTS {
+                let s = (i * 160 + j).to_i64() - 200
+                if s < 0 { s = -s }
+                if s >= end { s = 2 * (end - 1) - s }
+                w.push(x[s.to_u64()])
+            }
+        }
+        let f: Vec<f32> = Vec.filled(t * 2 * TONES, 0.0)
+        m.dft.apply(w, t, mut f.view_of_mut())
+        let p: Vec<f32> = Vec.with_capacity(t * TONES)
+        for i in 0..t { for k in 0..TONES { p.push(f[i * 2 * TONES + k] * f[i * 2 * TONES + k] + f[i * 2 * TONES + TONES + k] * f[i * 2 * TONES + TONES + k]) } }
+        m.mel.apply(p, t, mut out.slice_mut(at * BINS, (at + t) * BINS))
+        at += t
+    }
+    let top: f32 = -1000.0
+    for i in 0..out.len() {
+        out[i] = fast_ln(out[i].max(0.0000000001)) * 0.4342945
+        top = top.max(out[i])
+    }
+    for i in 0..out.len() { out[i] = (out[i].max(top - 8.0) + 4.0) / 4.0 }
+    out
+}
+
+/// `x * (1 + erf(x / sqrt 2)) / 2`
+priv fn gelu(mut x: [f32]) {
+    for i in 0..x.len() {
+        let a = (x[i] * 0.70710677).abs()
+        let t = 1.0 / (1.0 + 0.3275911 * a)
+        let p = ((((1.0614054 * t - 1.453152) * t + 1.4214138) * t - 0.28449672) * t + 0.2548296) * t
+        let e = 1.0 - p * fast_exp(-a * a)
+        x[i] = 0.5 * x[i] * (1.0 + (if x[i] < 0.0 { -e } else { e }))
+    }
+}
+
+/// Every `stride`-th row of `x` with the rows beside it, column after column: what a convolution of three sees.
+priv fn threes(x: [f32], ch: u64, stride: u64) -> Vec<f32> {
+    let n = x.len() / ch
+    let to = n / stride
+    let out: Vec<f32> = Vec.filled(to * ch * 3, 0.0)
+    for t in 0..to {
+        for j in 0..3u64 {
+            let s = t * stride + j
+            if s == 0 || s > n { continue }
+            for c in 0..ch { out[(t * ch + c) * 3 + j] = x[(s - 1) * ch + c] }
+        }
+    }
+    out
+}
+
+/// How likely each of `codes` is, for 16 kHz mono speech; it hears the first 30 s of it.
+pub fn Lid.which(m: Lid, x: [f32]) -> Vec<f32> {
+    let n = if x.len() < 480000 { x.len() } else { 480000 }
+    let t = if n > 320 { (n + 319) / 320 } else { 1 }
+    let valid = if n >= 320 { n / 320 } else { 1 }
+    let sound = x[0..n].to_vec()
+    fit(mut sound, t * 320, 0.0)
+    let h = times(m.near, threes(m.mels(sound), BINS, 1))
+    gelu(mut h.view_of_mut())
+    let y = times(m.half, threes(h, BROAD, 2))
+    gelu(mut y.view_of_mut())
+    for c in 0..BROAD / 2 {
+        let step = (-9.210340371976184 / 191.0 * c.to_f64()).exp()
+        for i in 0..t {
+            y[i * BROAD + c] = y[i * BROAD + c] + (i.to_f64() * step).sin().to_f32()
+            y[i * BROAD + BROAD / 2 + c] = y[i * BROAD + BROAD / 2 + c] + (i.to_f64() * step).cos().to_f32()
+        }
+    }
+    for l in m.layers {
+        let z = y.clone()
+        l.calm.apply(mut z.view_of_mut())
+        let (q, k, v) = (times(l.q, z), times(l.k, z), times(l.v, z))
+        for e in 0..HEARERS {
+            let (mine, keys, values): (Vec<f32>, Vec<f32>, Vec<f32>) = ([], [], Vec.filled(OWN * t, 0.0))
+            for i in 0..t {
+                let at = i * BROAD + e * OWN
+                for c in 0..OWN {
+                    mine.push(q[at + c] * 0.125)
+                    keys.push(k[at + c])
+                    values[c * t + i] = v[at + c]
+                }
+            }
+            let near: Vec<f32> = Vec.filled(t * t, 0.0)
+            F32.pack(t, OWN, keys, Vec.filled(t, 0.0)).apply(mine, t, mut near.view_of_mut())
+            for i in 0..t { softmax(mut near.slice_mut(i * t, i * t + t)) }
+            F32.pack(OWN, t, values, Vec.filled(OWN, 0.0)).apply(near, t, mut mine.view_of_mut())
+            for i in 0..t { for c in 0..OWN { z[i * BROAD + e * OWN + c] = mine[i * OWN + c] } }
+        }
+        add(mut y.view_of_mut(), times(l.o, z))
+        copy_to(mut z, y)
+        l.even.apply(mut z.view_of_mut())
+        let u = times(l.up, z)
+        gelu(mut u.view_of_mut())
+        add(mut y.view_of_mut(), times(l.down, u))
+    }
+    m.last.apply(mut y.view_of_mut())
+    let w: Vec<f32> = []
+    for i in 0..valid {
+        let s: f32 = 0.0
+        for c in 0..BROAD { s += y[i * BROAD + c] * m.ask[c] }
+        w.push(s)
+    }
+    softmax(mut w.view_of_mut())
+    let all: Vec<f32> = Vec.filled(BROAD, 0.0)
+    for i in 0..valid { axpy(mut all.view_of_mut(), w[i], y.view_of()[i * BROAD..i * BROAD + BROAD]) }
+    m.norm.apply(mut all.view_of_mut())
+    let out: Vec<f32> = Vec.filled(m.codes.len(), 0.0)
+    m.head.apply(all, 1, mut out.view_of_mut())
+    softmax(mut out.view_of_mut())
+    out
+}
+
+/// The five likeliest, best first: lines of a code, a tab and how likely, in thousandths.
+pub fn Lid.top(m: Lid, x: [f32]) -> str {
+    let p = m.which(x)
+    let out = ""
+    for _ in 0..(if p.len() < 5 { p.len() } else { 5 }) {
+        let i = argmax(p, 0)
+        out = "$out${m.codes[i]}\t${(p[i] * 1000.0 + 0.5).to_u32()}\n"
+        p[i] = -1.0
+    }
+    out
+}

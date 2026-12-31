@@ -1,0 +1,405 @@
+/// Matrix kernels: int4 weights against int8 activations, and f32.
+///
+/// Weights are kept in panels of 8 outputs, activations as pairs, so one `madd` advances 8 outputs by
+/// two inputs and nothing is ever summed across a register.
+namespace nyxper
+
+/// Columns that share one scale, on both sides.
+pub const GROUP: u64 = 64
+
+/// An int4 matrix, `n` outputs by `k` inputs. For each panel of 8 outputs and each group of 64 inputs:
+/// 8 vectors of 32 bytes. The 16-bit lane `2r + s` of vector `v` holds, from its low nibble up, the codes
+/// (0..15, zero at 8) of output `r` for inputs `2(4v + b) + s`, `b` = 0..3.
+pub struct Q4 {
+    pub n: u64
+    pub k: u64
+    pub codes: Vec<u8>
+    /// Panel, group, output in panel.
+    pub scales: Vec<f32>
+    pub bias: Vec<f32>
+}
+
+/// An f32 matrix in panels of 16 outputs: panel, input, output in panel.
+pub struct F32 {
+    pub n: u64
+    pub k: u64
+    pub w: Vec<f32>
+    pub bias: Vec<f32>
+}
+
+/// An int8 matrix whose products are taken in f32: panels of 8 outputs, then input, then output in panel.
+pub struct I8 {
+    pub n: u64
+    pub k: u64
+    group: u64
+    codes: Vec<u8>
+    /// Panel, group, output in panel.
+    scales: Vec<f32>
+    bias: Vec<f32>
+}
+
+/// Scratch the kernels reuse, so a warm stream allocates nothing here.
+pub struct Scratch {
+    q: Vec<i16>
+    scale: Vec<f32>
+    start: Vec<i32>
+}
+
+pub fn Scratch.new() -> Scratch { Scratch { q: [], scale: [], start: [] } }
+
+/// `a * b + c`, in one step where the machine has one: a browser has none and would imitate it in software.
+@inline(always)
+pub fn mla(a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>) -> simd<f32, 8> {
+    if std.os.target() is .Wasm { a * b + c } else { std.simd.f32x8.fma(a, b, c) }
+}
+
+/// Exactly `n` long: grown with `v`, or cut.
+pub fn fit<T: std.Copy>(mut xs: Vec<T>, n: u64, v: T) {
+    if xs.len() > n { xs.truncate(n) }
+    while xs.len() < n { xs.push(v) }
+}
+
+/// 64 activations to int8 by their own maximum: `(scale, -8 * sum)`. Adding 1.5 * 2^23 leaves the rounded
+/// integer in the low bits of the float; the sum takes back the zero point of the weights.
+@overflow(wrap)
+priv fn quantize64(x: [f32], mut q: [i16]) -> (f32, i32) requires x.len() == 64 && q.len() == 64 {
+    let zero = std.simd.f32x8.splat(0.0)
+    let m = zero
+    for i in 0..8 {
+        let v = std.simd.f32x8.load_slice(x, i * 8)
+        m = std.simd.f32x8.max(m, std.simd.f32x8.max(v, zero - v))
+    }
+    let top = std.simd.f32x8.reduce_max(m)
+    if top <= 0.0 || !top.is_finite() {
+        for i in 0..64 { q[i] = 0 }
+        return (0.0, 0)
+    }
+    let inv = 127.0 / top
+    let sum: i32 = 0
+    for i in 0..64 {
+        let v = (x[i] * inv + 12582912.0).to_bits().to_i16()
+        q[i] = v
+        sum += v.to_i32()
+    }
+    (top / 127.0, -8 * sum)
+}
+
+@overflow(wrap)
+priv fn quantize(mut s: Scratch, x: [f32], t: u64, k: u64) {
+    let groups = (k + GROUP - 1) / GROUP
+    fit(mut s.q, t * groups * GROUP, 0)
+    fit(mut s.scale, t * groups, 0.0)
+    fit(mut s.start, t * groups, 0)
+    if k % GROUP != 0 {
+        // a row that does not fill its last group ends in silence
+        for i in 0..t {
+            for g in 0..groups {
+                let part: [f32; 64] = [0.0; 64]
+                for c in 0..GROUP { if g * GROUP + c < k { part[c] = x[i * k + g * GROUP + c] } }
+                let at = (i * groups + g) * GROUP
+                let (scale, start) = quantize64(part, mut s.q.slice_mut(at, at + GROUP))
+                s.scale[i * groups + g] = scale
+                s.start[i * groups + g] = start
+            }
+        }
+        return
+    }
+    for g in 0..t * groups {
+        let (scale, start) = quantize64(x[g * GROUP..g * GROUP + GROUP], mut s.q.slice_mut(g * GROUP, g * GROUP + GROUP))
+        s.scale[g] = scale
+        s.start[g] = start
+    }
+}
+
+/// Inputs `2i` and `2i + 1` in every pair of lanes: one broadcast load, or in a browser a load of four pairs
+/// that the four calls share and one shuffle.
+@inline(always)
+priv fn pair_at(q: [i16], v: u64, b: u64) -> simd<i16, 16> {
+    let (x, y) = if std.os.target() is .Wasm {
+        let four = std.simd.i16x8.load_slice(q, v * 8)
+        (std.simd.i16x8.lane(four, 2 * b), std.simd.i16x8.lane(four, 2 * b + 1))
+    } else { (q[v * 8 + 2 * b], q[v * 8 + 2 * b + 1]) }
+    std.simd.i16x16.from_array([x, y, x, y, x, y, x, y, x, y, x, y, x, y, x, y])
+}
+
+/// The four sums of a panel, one for each input row.
+@derive(Copy)
+struct Sums { a: simd<i32, 8>, b: simd<i32, 8>, c: simd<i32, 8>, d: simd<i32, 8> }
+
+/// Nibble `b` of the vector `w`, number `v` of its group, against four input rows.
+@inline(always)
+@overflow(wrap)
+priv fn nibble4(s: Sums, w: simd<i16, 16>, v: u64, b: u64, p0: [i16], p1: [i16], p2: [i16], p3: [i16]) -> Sums {
+    let n = (w >> (b * 4).to_i16()) & std.simd.i16x16.splat(15)
+    Sums {
+        a: s.a + std.simd.i16x16.madd(n, pair_at(p0, v, b))
+        b: s.b + std.simd.i16x16.madd(n, pair_at(p1, v, b))
+        c: s.c + std.simd.i16x16.madd(n, pair_at(p2, v, b))
+        d: s.d + std.simd.i16x16.madd(n, pair_at(p3, v, b))
+    }
+}
+
+/// Four input rows against one group of one panel. The four nibbles are written out: the compiler does not
+/// unroll them for a browser.
+@inline(always)
+priv fn group4(c: [u8], p0: [i16], p1: [i16], p2: [i16], p3: [i16], st: [i32]) -> Sums {
+    let s = Sums { a: std.simd.i32x8.splat(st[0]), b: std.simd.i32x8.splat(st[1]), c: std.simd.i32x8.splat(st[2]), d: std.simd.i32x8.splat(st[3]) }
+    for v in 0..8 {
+        let w = std.simd.i16x16.load(c, v * 32)
+        s = nibble4(s, w, v, 0, p0, p1, p2, p3)
+        s = nibble4(s, w, v, 1, p0, p1, p2, p3)
+        s = nibble4(s, w, v, 2, p0, p1, p2, p3)
+        s = nibble4(s, w, v, 3, p0, p1, p2, p3)
+    }
+    s
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn group1(c: [u8], p0: [i16], st: i32) -> simd<i32, 8> {
+    let a0 = std.simd.i32x8.splat(st)
+    let mask = std.simd.i16x16.splat(15)
+    for v in 0..8 {
+        let w = std.simd.i16x16.load(c, v * 32)
+        a0 = a0 + std.simd.i16x16.madd(w & mask, pair_at(p0, v, 0))
+        a0 = a0 + std.simd.i16x16.madd((w >> 4) & mask, pair_at(p0, v, 1))
+        a0 = a0 + std.simd.i16x16.madd((w >> 8) & mask, pair_at(p0, v, 2))
+        a0 = a0 + std.simd.i16x16.madd((w >> 12) & mask, pair_at(p0, v, 3))
+    }
+    a0
+}
+
+/// `y[t][n] = bias[n] + sum over k of x[t][k] * w[n][k]`; `n` is a multiple of 8.
+@overflow(wrap)
+pub fn Q4.apply(m: Q4, mut s: Scratch, x: [f32], t: u64, mut y: [f32]) requires x.len() >= t * m.k && y.len() >= t * m.n {
+    quantize(mut s, x, t, m.k)
+    let groups = (m.k + GROUP - 1) / GROUP
+    let wide = groups * GROUP
+    for panel in 0..m.n / 8 {
+        let bias = std.simd.f32x8.load_slice(m.bias, panel * 8)
+        let codes = m.codes.view_of()[panel * groups * 256..(panel + 1) * groups * 256]
+        let scales = m.scales.view_of()[panel * groups * 8..(panel + 1) * groups * 8]
+        let i: u64 = 0
+        while i + 4 <= t {
+            let (y0, y1, y2, y3) = (bias, bias, bias, bias)
+            for g in 0..groups {
+                let at = i * wide + g * GROUP
+                let ps = s.q.view_of()
+                let st: [i32; 4] = [s.start[i * groups + g], s.start[(i + 1) * groups + g], s.start[(i + 2) * groups + g], s.start[(i + 3) * groups + g]]
+                let a = group4(codes[g * 256..g * 256 + 256], ps[at..at + 64], ps[at + wide..at + wide + 64],
+                    ps[at + 2 * wide..at + 2 * wide + 64], ps[at + 3 * wide..at + 3 * wide + 64], st)
+                let sw = std.simd.f32x8.load_slice(scales, g * 8)
+                y0 = mla(std.simd.i32x8.to_f32(a.a) * std.simd.f32x8.splat(s.scale[i * groups + g]), sw, y0)
+                y1 = mla(std.simd.i32x8.to_f32(a.b) * std.simd.f32x8.splat(s.scale[(i + 1) * groups + g]), sw, y1)
+                y2 = mla(std.simd.i32x8.to_f32(a.c) * std.simd.f32x8.splat(s.scale[(i + 2) * groups + g]), sw, y2)
+                y3 = mla(std.simd.i32x8.to_f32(a.d) * std.simd.f32x8.splat(s.scale[(i + 3) * groups + g]), sw, y3)
+            }
+            std.simd.f32x8.store_slice(y0, mut y, i * m.n + panel * 8)
+            std.simd.f32x8.store_slice(y1, mut y, (i + 1) * m.n + panel * 8)
+            std.simd.f32x8.store_slice(y2, mut y, (i + 2) * m.n + panel * 8)
+            std.simd.f32x8.store_slice(y3, mut y, (i + 3) * m.n + panel * 8)
+            i += 4
+        }
+        while i < t {
+            let y0 = bias
+            for g in 0..groups {
+                let at = i * wide + g * GROUP
+                let a0 = group1(codes[g * 256..g * 256 + 256], s.q.view_of()[at..at + 64], s.start[i * groups + g])
+                y0 = mla(std.simd.i32x8.to_f32(a0) * std.simd.f32x8.splat(s.scale[i * groups + g]), std.simd.f32x8.load_slice(scales, g * 8), y0)
+            }
+            std.simd.f32x8.store_slice(y0, mut y, i * m.n + panel * 8)
+            i += 1
+        }
+    }
+}
+
+/// Packs file-order codes (low nibble first, row after row, each filled up to whole groups) and per-row group scales.
+pub fn Q4.pack(n: u64, k: u64, raw: [u8], scales: [f32], move bias: Vec<f32>) -> Q4 requires n % 8 == 0 {
+    let groups = (k + GROUP - 1) / GROUP
+    let codes: Vec<u8> = Vec.filled(n * groups * GROUP / 2, 0u8)
+    let sc: Vec<f32> = Vec.filled(n * groups, 0.0)
+    for r in 0..n {
+        for g in 0..groups {
+            sc[(r / 8 * groups + g) * 8 + r % 8] = scales[r * groups + g]
+            for i in 0..GROUP {
+                let c = (r * groups + g) * GROUP + i
+                let code = (raw[c / 2] >> ((c % 2) * 4).to_u8()) & 15
+                let (pair, side) = (i / 2, i % 2)
+                let at = (r / 8 * groups + g) * 256 + pair / 4 * 32 + (r % 8 * 2 + side) * 2 + pair % 4 / 2
+                codes[at] = codes[at] | (code << (pair % 2 * 4).to_u8())
+            }
+        }
+    }
+    Q4 { n, k, codes, scales: sc, bias }
+}
+
+/// Packs a row-major f32 matrix.
+pub fn F32.pack(n: u64, k: u64, rows: [f32], move bias: Vec<f32>) -> F32 {
+    let w: Vec<f32> = Vec.filled((n + 15) / 16 * 16 * k, 0.0)
+    for r in 0..n {
+        for c in 0..k { w[(r / 16 * k + c) * 16 + r % 16] = rows[r * k + c] }
+    }
+    let b = bias
+    fit(mut b, (n + 15) / 16 * 16, 0.0)
+    F32 { n, k, w, bias: b }
+}
+
+@overflow(wrap)
+pub fn F32.apply(m: F32, x: [f32], t: u64, mut y: [f32]) requires x.len() >= t * m.k && y.len() >= t * m.n {
+    for panel in 0..(m.n + 15) / 16 {
+        let w = m.w.view_of()[panel * m.k * 16..(panel + 1) * m.k * 16]
+        let b0 = std.simd.f32x8.load_slice(m.bias, panel * 16)
+        let b1 = std.simd.f32x8.load_slice(m.bias, panel * 16 + 8)
+        let left = m.n - panel * 16
+        let i: u64 = 0
+        while i < t {
+            let four = i + 4 <= t
+            let x0 = x[i * m.k..(i + 1) * m.k]
+            if four {
+                let x1 = x[(i + 1) * m.k..(i + 2) * m.k]
+                let x2 = x[(i + 2) * m.k..(i + 3) * m.k]
+                let x3 = x[(i + 3) * m.k..(i + 4) * m.k]
+                let (a0, a1, c0, c1) = (b0, b1, b0, b1)
+                let (d0, d1, e0, e1) = (b0, b1, b0, b1)
+                for k in 0..m.k {
+                    let w0 = std.simd.f32x8.load_slice(w, k * 16)
+                    let w1 = std.simd.f32x8.load_slice(w, k * 16 + 8)
+                    let v = std.simd.f32x8.splat(x0[k])
+                    a0 = mla(v, w0, a0)
+                    a1 = mla(v, w1, a1)
+                    let v1 = std.simd.f32x8.splat(x1[k])
+                    c0 = mla(v1, w0, c0)
+                    c1 = mla(v1, w1, c1)
+                    let v2 = std.simd.f32x8.splat(x2[k])
+                    d0 = mla(v2, w0, d0)
+                    d1 = mla(v2, w1, d1)
+                    let v3 = std.simd.f32x8.splat(x3[k])
+                    e0 = mla(v3, w0, e0)
+                    e1 = mla(v3, w1, e1)
+                }
+                put16(a0, a1, mut y, i * m.n + panel * 16, left)
+                put16(c0, c1, mut y, (i + 1) * m.n + panel * 16, left)
+                put16(d0, d1, mut y, (i + 2) * m.n + panel * 16, left)
+                put16(e0, e1, mut y, (i + 3) * m.n + panel * 16, left)
+                i += 4
+            } else {
+                let zero = std.simd.f32x8.splat(0.0)
+                let (a0, a1, c0, c1) = (b0, b1, zero, zero)
+                let (d0, d1, e0, e1) = (zero, zero, zero, zero)
+                let k: u64 = 0
+                while k + 4 <= m.k {
+                    a0 = mla(std.simd.f32x8.splat(x0[k]), std.simd.f32x8.load_slice(w, k * 16), a0)
+                    a1 = mla(std.simd.f32x8.splat(x0[k]), std.simd.f32x8.load_slice(w, k * 16 + 8), a1)
+                    c0 = mla(std.simd.f32x8.splat(x0[k + 1]), std.simd.f32x8.load_slice(w, k * 16 + 16), c0)
+                    c1 = mla(std.simd.f32x8.splat(x0[k + 1]), std.simd.f32x8.load_slice(w, k * 16 + 24), c1)
+                    d0 = mla(std.simd.f32x8.splat(x0[k + 2]), std.simd.f32x8.load_slice(w, k * 16 + 32), d0)
+                    d1 = mla(std.simd.f32x8.splat(x0[k + 2]), std.simd.f32x8.load_slice(w, k * 16 + 40), d1)
+                    e0 = mla(std.simd.f32x8.splat(x0[k + 3]), std.simd.f32x8.load_slice(w, k * 16 + 48), e0)
+                    e1 = mla(std.simd.f32x8.splat(x0[k + 3]), std.simd.f32x8.load_slice(w, k * 16 + 56), e1)
+                    k += 4
+                }
+                while k < m.k {
+                    a0 = mla(std.simd.f32x8.splat(x0[k]), std.simd.f32x8.load_slice(w, k * 16), a0)
+                    a1 = mla(std.simd.f32x8.splat(x0[k]), std.simd.f32x8.load_slice(w, k * 16 + 8), a1)
+                    k += 1
+                }
+                a0 = (a0 + c0) + (d0 + e0)
+                a1 = (a1 + c1) + (d1 + e1)
+                put16(a0, a1, mut y, i * m.n + panel * 16, left)
+                i += 1
+            }
+        }
+    }
+}
+
+@inline(always)
+priv fn put16(a: simd<f32, 8>, b: simd<f32, 8>, mut y: [f32], at: u64, left: u64) {
+    if left >= 16 {
+        std.simd.f32x8.store_slice(a, mut y, at)
+        std.simd.f32x8.store_slice(b, mut y, at + 8)
+    } else {
+        let xs = std.simd.f32x8.to_array(a)
+        let zs = std.simd.f32x8.to_array(b)
+        for i in 0..left { y[at + i] = if i < 8 { xs[i] } else { zs[i - 8] } }
+    }
+}
+
+/// Packs int8 codes in file order and their per-row group scales.
+pub fn I8.pack(n: u64, k: u64, group: u64, raw: [u8], scales: [f32], move bias: Vec<f32>) -> I8 requires n % 8 == 0 && k % group == 0 && group % 4 == 0 {
+    let groups = k / group
+    let codes: Vec<u8> = Vec.filled(n * k, 0u8)
+    let sc: Vec<f32> = Vec.filled(n * groups, 0.0)
+    for r in 0..n {
+        for g in 0..groups { sc[(r / 8 * groups + g) * 8 + r % 8] = scales[r * groups + g] }
+        for c in 0..k { codes[(r / 8 * k + c) * 8 + r % 8] = raw[r * k + c] }
+    }
+    I8 { n, k, group, codes, scales: sc, bias }
+}
+
+/// Eight int8 codes as f32: LLVM folds this to one widening load.
+@inline(always)
+priv fn codes8(c: [u8], at: u64) -> simd<f32, 8> {
+    let b = c[at..at + 8]
+    std.simd.i32x8.to_f32(std.simd.i32x8.from_array([b[0].to_i8().to_i32(), b[1].to_i8().to_i32(), b[2].to_i8().to_i32(), b[3].to_i8().to_i32(),
+        b[4].to_i8().to_i32(), b[5].to_i8().to_i32(), b[6].to_i8().to_i32(), b[7].to_i8().to_i32()]))
+}
+
+/// The weights of output `r`, as numbers.
+pub fn I8.row(m: I8, r: u64, mut x: [f32]) requires r < m.n && x.len() == m.k {
+    let groups = m.k / m.group
+    for c in 0..m.k { x[c] = m.codes[(r / 8 * m.k + c) * 8 + r % 8].to_i8().to_f32() * m.scales[(r / 8 * groups + c / m.group) * 8 + r % 8] }
+}
+
+@overflow(wrap)
+pub fn I8.apply(m: I8, x: [f32], t: u64, mut y: [f32]) requires x.len() >= t * m.k && y.len() >= t * m.n {
+    let groups = m.k / m.group
+    let zero = std.simd.f32x8.splat(0.0)
+    for panel in 0..m.n / 8 {
+        let codes = m.codes.view_of()[panel * m.k * 8..(panel + 1) * m.k * 8]
+        let bias = std.simd.f32x8.load_slice(m.bias, panel * 8)
+        let i: u64 = 0
+        while i < t {
+            let rows: u64 = if i + 4 <= t { 4 } else { 1 }
+            let (y0, y1, y2, y3) = (bias, bias, bias, bias)
+            for g in 0..groups {
+                let scale = std.simd.f32x8.load_slice(m.scales, (panel * groups + g) * 8)
+                let c = codes[g * m.group * 8..(g + 1) * m.group * 8]
+                let at = i * m.k + g * m.group
+                let x0 = x[at..at + m.group]
+                let (a0, a1, a2, a3) = (zero, zero, zero, zero)
+                if rows == 4 {
+                    let x1 = x[at + m.k..at + m.k + m.group]
+                    let x2 = x[at + 2 * m.k..at + 2 * m.k + m.group]
+                    let x3 = x[at + 3 * m.k..at + 3 * m.k + m.group]
+                    for k in 0..m.group {
+                        let w = codes8(c, k * 8)
+                        a0 = mla(std.simd.f32x8.splat(x0[k]), w, a0)
+                        a1 = mla(std.simd.f32x8.splat(x1[k]), w, a1)
+                        a2 = mla(std.simd.f32x8.splat(x2[k]), w, a2)
+                        a3 = mla(std.simd.f32x8.splat(x3[k]), w, a3)
+                    }
+                    y1 = mla(a1, scale, y1)
+                    y2 = mla(a2, scale, y2)
+                    y3 = mla(a3, scale, y3)
+                } else {
+                    for j in 0..m.group / 4 {
+                        let k = j * 4
+                        a0 = mla(std.simd.f32x8.splat(x0[k]), codes8(c, k * 8), a0)
+                        a1 = mla(std.simd.f32x8.splat(x0[k + 1]), codes8(c, k * 8 + 8), a1)
+                        a2 = mla(std.simd.f32x8.splat(x0[k + 2]), codes8(c, k * 8 + 16), a2)
+                        a3 = mla(std.simd.f32x8.splat(x0[k + 3]), codes8(c, k * 8 + 24), a3)
+                    }
+                    a0 = (a0 + a1) + (a2 + a3)
+                }
+                y0 = mla(a0, scale, y0)
+            }
+            std.simd.f32x8.store_slice(y0, mut y, i * m.n + panel * 8)
+            if rows == 4 {
+                std.simd.f32x8.store_slice(y1, mut y, (i + 1) * m.n + panel * 8)
+                std.simd.f32x8.store_slice(y2, mut y, (i + 2) * m.n + panel * 8)
+                std.simd.f32x8.store_slice(y3, mut y, (i + 3) * m.n + panel * 8)
+            }
+            i += rows
+        }
+    }
+}

@@ -1,0 +1,167 @@
+namespace nyxper
+
+/// 16 kHz mono samples of a WAV file, 16-bit or float.
+pub fn wav(b: [u8]) -> Vec<f32> fails { BadModel } {
+    let at: u64 = 12
+    let float = false
+    while at + 8 <= b.len() {
+        let n = std.bytes.load_u32_le(b, at + 4).to_u64()
+        let body = at + 8
+        if b[at] == 'f' && b[at + 1] == 'm' && body + 16 <= b.len() {
+            float = b[body] == 3
+            if b[body + 2] != 1 || std.bytes.load_u32_le(b, body + 4) != 16000 { fail BadModel { what: "the WAV file must be 16 kHz mono" } }
+        }
+        if b[at] == 'd' && b[at + 1] == 'a' {
+            let end = if body + n > b.len() { b.len() } else { body + n }
+            let out: Vec<f32> = Vec.with_capacity((end - body) / 2)
+            let i = body
+            while i + 4 <= end {
+                if float {
+                    out.push(std.f32.from_bits(std.bytes.load_u32_le(b, i)))
+                    i += 4
+                } else {
+                    out.push(std.bytes.load_u16_le(b, i).to_i16().to_f32() / 32768.0)
+                    i += 2
+                }
+            }
+            return out
+        }
+        at = body + n + n % 2
+    }
+    fail BadModel { what: "not a WAV file" }
+}
+
+/// Everything one recording says, fed as a microphone would: 40 ms at a time. Also the slowest push, in ns.
+priv fn hear(m: Model, lang: u64, x: [f32]) -> (Stream, u64) {
+    let s = Stream.new(m, lang)
+    let slowest: u64 = 0
+    let at: u64 = 0
+    while at < x.len() {
+        let to = if at + 640 < x.len() { at + 640 } else { x.len() }
+        let t = std.perf.now_ns()
+        s.push(m, x[at..to])
+        let took = std.perf.now_ns() - t
+        if took > slowest { slowest = took }
+        at = to
+    }
+    s.finish(m)
+    (s, slowest)
+}
+
+/// A recording as a meeting hears it: 20 ms at a time, with the moment of every line and what it cost.
+priv fn live(m: Model, lang: u64, v: Vad, x: [f32]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let t = Turn.new(m, lang)
+    let w: Vec<Whole> = [Whole.new(m)]
+    let at: u64 = 0
+    while at < x.len() {
+        let to = if at + 320 < x.len() { at + 320 } else { x.len() }
+        let out: Vec<Heard> = []
+        let t0 = std.perf.now_ns()
+        t.push(m, v, mut w, x[at..to], mut out)
+        if to == x.len() { t.finish(m, mut w, mut out) }
+        let us = (std.perf.now_ns() - t0) / 1000
+        for h in out {
+            match h {
+                .Words(s) => std.sys.Stdio.write_out("${to / 16} ms, took $us us: $s\n")?
+                .Sentence { text, from, to } => std.sys.Stdio.write_out("== ${from / 16}..${to / 16} ms, took $us us: $text\n")?
+                .Again { text, from } => std.sys.Stdio.write_out("<< ${from / 16} ms: $text\n")?
+            }
+        }
+        at = to
+    }
+}
+
+/// `nyxper MODEL[@LANGUAGE] FILE...` prints what every WAV file says. `--tsv` before the model adds the mode, the name, the
+/// seconds of speech and of work; `--tokens` prints every token with its frame;
+/// `--say MODEL VOCABULARY[,VOCABULARY] FILE` translates a text file line by line, with the microseconds;
+/// `--which MODEL FILE...` tells the language of every WAV file; `--mend FILE` takes the slips out of one;
+/// `--lines MODEL FILE...` hears the files as one person who goes on talking, and goes back to lines it misheard;
+/// `--check MODEL FILE REF` compares with numbers of the original engine.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let a = std.os.args()
+    // `--whole`: every file in one piece, as the second pass hears it
+    let how = if a.len() > 0 && a[0].starts_with("--") { a[0].clone() } else { "" }
+    let first: u64 = if how == "" { 0 } else { 1 }
+    try {
+        if a.len() < first + (if how == "--mend" { 1 } else { 2 }) { fail BadModel { what: "usage: nyxper [--tsv | --tokens] MODEL FILE..." } }
+        if how == "--mend" {
+            for line in std.text.from_utf8_lossy(std.sys.Fs.read(a[first])?).lines() { std.sys.Stdio.write_out("${mend(line)}\n")? }
+            return 0
+        }
+        if how == "--say" {
+            if a.len() < 4 { fail BadModel { what: "usage: nyxper --say MODEL VOCABULARY[,VOCABULARY] FILE" } }
+            let both: Vec<str> = []
+            for v in a[2].split(",") { both.push("$v") }
+            let into: Vec<u8> = if both.len() > 1 { std.sys.Fs.read(both[1])? } else { [] }
+            let mt = Translator.read(std.sys.Fs.read(a[first])?, std.sys.Fs.read(both[0])?, into)?
+            for line in std.text.from_utf8_lossy(std.sys.Fs.read(a[3])?).lines() {
+                let t = std.perf.now_ns()
+                let said = mt.say(line)
+                std.sys.Stdio.write_out("${(std.perf.now_ns() - t) / 1000}\t$said\n")?
+            }
+            return 0
+        }
+        if how == "--which" {
+            let m = Lid.read(std.sys.Fs.read(a[first])?)?
+            for f in 2..a.len() {
+                let x = wav(std.sys.Fs.read(a[f])?)?
+                let t = std.perf.now_ns()
+                let top = m.top(x)
+                std.sys.Stdio.write_out("${a[f]}\t${(std.perf.now_ns() - t) / 1000}\t${top.trim().replace("\t", " ").replace("\n", " ")}\n")?
+            }
+            return 0
+        }
+        let cut = a[first].find("@") ?? a[first].len()
+        let path = a[first][0..cut].clone()
+        let code = if cut < a[first].len() { a[first][cut + 1..a[first].len()].clone() } else { "" }
+        let m = Model.read(std.sys.Fs.read(path)?)?
+        let lang = match m.lang(code) {
+            .Some(l) => l
+            .None => fail BadModel { what: "this pack knows ${std.text.join(m.langs, ", ")}" }
+        }
+        if how == "--lines" {
+            // the files are what one person says, one after the other
+            let (p, w) = (Past.new(), Whole.new(m))
+            for f in first + 1..a.len() {
+                let x = wav(std.sys.Fs.read(a[f])?)?
+                let again: Vec<(u32, str)> = []
+                let t = std.perf.now_ns()
+                let said = p.hear(m, mut w, lang, f.to_u32(), x.view_of()[0..(if x.len() < 480000 { x.len() } else { 480000 })], mut again)
+                std.sys.Stdio.write_out("line\t${a[f]}\t${(std.perf.now_ns() - t) / 1000000}\t$said\n")?
+                for (id, text) in again { std.sys.Stdio.write_out("again\t${a[id.to_u64()]}\t0\t$text\n")? }
+            }
+            return 0
+        }
+        if how == "--check" {
+            check_against(m, wav(std.sys.Fs.read(a[first + 1])?)?, a[first + 2])?
+            return 0
+        }
+        if how == "--live" {
+            live(m, lang, Vad.read(std.sys.Fs.read(a[first + 1])?)?, wav(std.sys.Fs.read(a[first + 2])?)?)?
+            return 0
+        }
+        for f in first + 1..a.len() {
+            let x = wav(std.sys.Fs.read(a[f])?)?
+            let t = std.perf.now_ns()
+            if how == "--whole" {
+                let w = Whole.new(m)
+                let said = m.text(w.hear(m, lang, x.view_of()[0..(if x.len() < 480000 { x.len() } else { 480000 })]))
+                std.sys.Stdio.write_out("whole\t${a[f]}\t${x.len().to_f64() / 16000.0}\t${(std.perf.now_ns() - t).to_f64() / 1000000000.0}\t0\t$said\n")?
+                continue
+            }
+            let (s, slowest) = hear(m, lang, x)
+            let ms = (std.perf.now_ns() - t).to_f64() / 1000000.0
+            if how == "--tokens" {
+                for k in s.tokens { std.sys.Stdio.write_out("${k.id} ${k.frame}\n")? }
+            } else {
+                if how == "--tsv" { std.sys.Stdio.write_out("nyxper\t${a[f]}\t${x.len().to_f64() / 16000.0}\t${ms / 1000.0}\t${slowest / 1000}\t")? }
+                std.sys.Stdio.write_out("${m.text(s.tokens)}\n")?
+            }
+        }
+        0
+    } catch {
+        BadModel { what } => { let _ = std.sys.Stdio.write_out_or_broken_pipe("$what\n") catch { _ => false }
+            1 }
+        _ => 2
+    }
+}

@@ -1,0 +1,405 @@
+/// The Zipformer encoder, which the packs with English in them still are: six stacks that look at the sound 50,
+/// 25, 12.5 and 6.25 times a second. As in `enc.blood` every layer keeps what the next chunk needs of the past, and
+/// fed everything at once it is the full-context encoder.
+namespace nyxper
+
+/// Channels of a query, a position query and a value, for each head; features of a relative position.
+const ZQ: u64 = 32
+const ZP: u64 = 4
+const ZV: u64 = 12
+const ZF: u64 = 48
+
+struct ZipFfn { up: Q4, down: Q4 }
+
+/// Two depthwise convolutions side by side: one over the past, one over the rows of this chunk alone.
+struct ZipConv {
+    up: Q4
+    past: Vec<f32>
+    past_bias: Vec<f32>
+    near: Vec<f32>
+    near_bias: Vec<f32>
+    /// What the second one weighs near the beginning and the end of the chunk.
+    begin: Vec<f32>
+    end: Vec<f32>
+    down: Q4
+}
+
+struct ZipLayer {
+    qkp: Q4
+    /// Head, position channel, lag from `-(LONGEST / ds - 1)` up.
+    lags: Vec<f32>
+    ffn: Vec<ZipFfn>
+    mix: Q4
+    unmix: Q4
+    value: Vec<Q4>
+    out: Vec<Q4>
+    conv: Vec<ZipConv>
+    norm: BiasNorm
+    half: Vec<f32>
+    whole: Vec<f32>
+}
+
+struct ZipStack { ds: u64, dim: u64, heads: u64, kernel: u64, down: Vec<f32>, combine: Vec<f32>, layers: Vec<ZipLayer> }
+
+pub struct Zip { stacks: Vec<ZipStack>, halve: Vec<f32> }
+
+/// Rows scaled by how far they are from a point.
+pub struct BiasNorm { bias: Vec<f32>, scale: f32 }
+
+struct ZipPast { keys: Vec<f32>, mixed: Vec<f32>, values: Vec<Vec<f32>>, conv: Vec<Vec<f32>> }
+
+pub struct ZipState {
+    seen: u64
+    past: u64
+    pub most: u64
+    layers: Vec<ZipPast>
+    s: Scratch
+    /// Head, new row, row looked at.
+    w: Vec<f32>
+    cur: Vec<f32>
+    top: Vec<f32>
+    x: Vec<f32>
+    by: Vec<f32>
+    orig: Vec<f32>
+    h: Vec<f32>
+    y: Vec<f32>
+    z: Vec<f32>
+}
+
+pub fn BiasNorm.load(z: Tzf, b: [u8], p: str, dim: u64) -> BiasNorm fails { BadModel } {
+    BiasNorm { bias: z.floats(b, "$p.bias", dim)?, scale: z.number(b, "$p.log_scale")?.exp() }
+}
+
+/// `x` holds whole rows.
+pub fn BiasNorm.apply(m: BiasNorm, mut x: [f32]) {
+    let dim = m.bias.len()
+    for i in 0..x.len() / dim {
+        let far = std.simd.f32x8.splat(0.0)
+        for c in 0..dim / 8 {
+            let v = std.simd.f32x8.load_slice(x, i * dim + c * 8) - std.simd.f32x8.load_slice(m.bias, c * 8)
+            far = mla(v, v, far)
+        }
+        let mult = m.scale / (std.simd.f32x8.reduce_add(far) / dim.to_f32()).max(0.000000000001).sqrt()
+        for c in i * dim..(i + 1) * dim { x[c] = x[c] * mult }
+    }
+}
+
+/// `x = by + (x - by) * scale`, channel by channel.
+priv fn bypass_zip(by: [f32], mut x: [f32], scale: [f32]) {
+    let dim = scale.len()
+    for i in 0..x.len() / dim {
+        for c in 0..dim { x[i * dim + c] = by[i * dim + c] + (x[i * dim + c] - by[i * dim + c]) * scale[c] }
+    }
+}
+
+/// How a relative position looks to the position heads.
+priv fn zip_lags(rel: [f32], channels: u64, n: u64) -> Vec<f32> {
+    let span = 2 * n - 1
+    let out: Vec<f32> = Vec.filled(channels * span, 0.0)
+    let long = ZF.to_f32().sqrt()
+    for d in 0..span {
+        let v = d.to_f32() - (n - 1).to_f32()
+        let far = long * ((v.abs() + long).ln() - long.ln())
+        let a = ((if v < 0.0 { -far } else { far }) / (ZF.to_f32() / 6.2831855)).atan()
+        for c in 0..channels {
+            let sum: f32 = 0.0
+            for f in 0..ZF / 2 {
+                let turn = a * (f + 1).to_f32()
+                sum += rel[c * ZF + 2 * f] * turn.cos() + rel[c * ZF + 2 * f + 1] * (if f + 1 == ZF / 2 { 1.0 } else { turn.sin() })
+            }
+            out[c * span + d] = sum
+        }
+    }
+    out
+}
+
+priv fn load_zip_conv(z: Tzf, b: [u8], p: str, dim: u64, kernel: u64) -> ZipConv fails { BadModel } {
+    let d = "$p.depthwise_conv"
+    let edges = z.floats(b, "$d.chunkwise_conv_scale", 2 * dim * kernel)?
+    ZipConv {
+        up: z.q4(b, "$p.in_proj", 2 * dim, dim)?
+        past: columns(z.floats(b, "$d.causal_conv.weight", dim * (kernel / 2 + 1))?, dim, kernel / 2 + 1)
+        past_bias: z.floats(b, "$d.causal_conv.bias", dim)?
+        near: columns(z.floats(b, "$d.chunkwise_conv.weight", dim * kernel)?, dim, kernel)
+        near_bias: z.floats(b, "$d.chunkwise_conv.bias", dim)?
+        begin: columns(edges.view_of()[0..dim * kernel], dim, kernel)
+        end: columns(edges.view_of()[dim * kernel..2 * dim * kernel], dim, kernel)
+        down: z.q4(b, "$p.out_proj", dim, dim)?
+    }
+}
+
+priv fn load_zip_layer(z: Tzf, b: [u8], p: str, dim: u64, heads: u64, kernel: u64, n: u64) -> ZipLayer fails { BadModel } {
+    let ffn: Vec<ZipFfn> = []
+    for i in 1..4 {
+        let wide = z.outputs("$p.feed_forward$i.in_proj")?
+        ffn.push(ZipFfn { up: z.q4(b, "$p.feed_forward$i.in_proj", wide, dim)?, down: z.q4(b, "$p.feed_forward$i.out_proj", dim, wide)? })
+    }
+    let value: Vec<Q4> = []
+    let out: Vec<Q4> = []
+    let conv: Vec<ZipConv> = []
+    for i in 1..3 {
+        value.push(z.q4(b, "$p.self_attn$i.in_proj", heads * ZV, dim)?)
+        out.push(z.q4(b, "$p.self_attn$i.out_proj", dim, heads * ZV)?)
+        conv.push(load_zip_conv(z, b, "$p.conv_module$i", dim, kernel)?)
+    }
+    ZipLayer {
+        qkp: z.q4(b, "$p.self_attn_weights.in_proj", heads * (2 * ZQ + ZP), dim)?
+        lags: zip_lags(z.floats(b, "$p.self_attn_weights.linear_pos.weight", heads * ZP * ZF)?, heads * ZP, n)
+        ffn
+        mix: z.q4(b, "$p.nonlin_attention.in_proj", dim / 4 * 9, dim)?
+        unmix: z.q4(b, "$p.nonlin_attention.out_proj", dim, dim / 4 * 3)?
+        value, out, conv
+        norm: BiasNorm.load(z, b, "$p.norm", dim)?
+        half: z.floats(b, "$p.bypass_mid.bypass_scale", dim)?
+        whole: z.floats(b, "$p.bypass.bypass_scale", dim)?
+    }
+}
+
+pub fn Zip.load(z: Tzf, b: [u8]) -> Zip fails { BadModel } {
+    let chunk = z.setting("chunk")?
+    if (chunk != 16 && chunk != 32) || z.setting("left_context")? != LEFT || z.setting("pos_dim")? != ZF { fail BadModel { what: "not a Zipformer this engine knows" } }
+    let stacks: Vec<ZipStack> = []
+    for s in 0..z.setting("n_stacks")? {
+        let p = "encoder.encoders.$s"
+        let dim = z.setting("encoder_dim.$s")?
+        let ds = z.setting("downsampling_factor.$s")?
+        let heads = z.setting("num_heads.$s")?
+        let kernel = z.setting("cnn_module_kernel.$s")?
+        if ds == 0 || chunk % ds != 0 || dim % 32 != 0 || dim == 0 || dim > E || heads == 0 || heads > 16 || kernel % 2 == 0 || kernel > 63
+            || z.setting("query_head_dim.$s")? != ZQ || z.setting("value_head_dim.$s")? != ZV || z.setting("pos_head_dim.$s")? != ZP {
+            fail BadModel { what: "not a Zipformer this engine knows" }
+        }
+        let inner = if ds == 1 { p.clone() } else { "$p.encoder" }
+        let layers: Vec<ZipLayer> = []
+        for l in 0..z.setting("num_encoder_layers.$s")? { layers.push(load_zip_layer(z, b, "$inner.layers.$l", dim, heads, kernel, LONGEST / ds)?) }
+        let down: Vec<f32> = [1.0]
+        let combine: Vec<f32> = []
+        if ds > 1 {
+            down = z.floats(b, "$p.downsample.bias", ds)?
+            softmax(mut down.view_of_mut())
+            combine = z.floats(b, "$p.out_combiner.bypass_scale", dim)?
+        }
+        stacks.push(ZipStack { ds, dim, heads, kernel, down, combine, layers })
+    }
+    let halve = z.floats(b, "encoder.downsample_output.bias", 2)?
+    softmax(mut halve.view_of_mut())
+    Zip { stacks, halve }
+}
+
+pub fn ZipState.new(m: Zip, past: u64, most: u64) -> ZipState {
+    let layers: Vec<ZipPast> = []
+    for st in m.stacks {
+        let room = (past + most) / st.ds
+        for _ in st.layers {
+            let tail = (st.kernel / 2 + most / st.ds) * st.dim
+            layers.push(ZipPast {
+                keys: Vec.filled(room * st.heads * ZQ, 0.0)
+                mixed: Vec.filled(room * st.dim / 4 * 3, 0.0)
+                values: [Vec.filled(room * st.heads * ZV, 0.0), Vec.filled(room * st.heads * ZV, 0.0)]
+                conv: [Vec.filled(tail, 0.0), Vec.filled(tail, 0.0)]
+            })
+        }
+    }
+    ZipState { seen: 0, past, most, layers, s: Scratch.new(), w: [], cur: [], top: [], x: [], by: [], orig: [], h: [], y: [], z: [] }
+}
+
+pub fn ZipState.reset(mut e: ZipState) {
+    e.seen = 0
+    for i in 0..e.layers.len() {
+        for k in 0..2 { std.slice.fill(mut e.layers[i].conv[k].view_of_mut(), 0.0) }
+    }
+}
+
+priv fn zip_ffn(f: ZipFfn, mut e: ZipState, t: u64) {
+    fit(mut e.h, t * f.up.n, 0.0)
+    f.up.apply(mut e.s, e.x, t, mut e.h.view_of_mut())
+    swoosh(mut e.h.view_of_mut(), 4.0, 0.035)
+    fit(mut e.y, t * f.down.n, 0.0)
+    f.down.apply(mut e.s, e.h, t, mut e.y.view_of_mut())
+    add(mut e.x.view_of_mut(), e.y)
+}
+
+/// Leaves in `e.w` how much every head of every new row looks at each of the `had` remembered and `t` new ones.
+priv fn weigh_zip(l: ZipLayer, st: ZipStack, mut e: ZipState, at: u64, t: u64, had: u64) {
+    let (all, wide, q) = (had + t, l.qkp.n, st.heads * ZQ)
+    let room = (e.past + e.most) / st.ds
+    let n = LONGEST / st.ds
+    let span = 2 * n - 1
+    fit(mut e.h, t * wide, 0.0)
+    l.qkp.apply(mut e.s, e.x, t, mut e.h.view_of_mut())
+    for i in 0..t {
+        for c in 0..q { e.layers[at].keys[c * room + had + i] = e.h[i * wide + q + c] }
+    }
+    fit(mut e.w, st.heads * t * all, 0.0)
+    std.slice.fill(mut e.w.view_of_mut(), 0.0)
+    for h in 0..st.heads {
+        for i in 0..t {
+            let row = (h * t + i) * all
+            for c in 0..ZQ / 4 {
+                let (a, k) = (i * wide + h * ZQ + c * 4, (h * ZQ + c * 4) * room)
+                let keys = e.layers[at].keys.view_of()
+                axpy4(mut e.w.slice_mut(row, row + all), e.h[a], keys[k..k + all], e.h[a + 1], keys[k + room..k + room + all],
+                    e.h[a + 2], keys[k + 2 * room..k + 2 * room + all], e.h[a + 3], keys[k + 3 * room..k + 3 * room + all])
+            }
+            let p = i * wide + 2 * q + h * ZP
+            let from = h * ZP * span + n - 1 - had - i
+            let lags = l.lags.view_of()
+            axpy4(mut e.w.slice_mut(row, row + all), e.h[p], lags[from..from + all], e.h[p + 1], lags[from + span..from + span + all],
+                e.h[p + 2], lags[from + 2 * span..from + 2 * span + all], e.h[p + 3], lags[from + 3 * span..from + 3 * span + all])
+            softmax(mut e.w.slice_mut(row, row + all))
+        }
+    }
+}
+
+/// `z`: for every new row and head the mean, by `w`, of `d` channels of the rows looked at.
+priv fn gather_zip(w: [f32], heads: u64, t: u64, all: u64, v: [f32], d: u64, mut z: [f32]) {
+    std.slice.fill(mut z, 0.0)
+    let wide = heads * d
+    for h in 0..heads {
+        for i in 0..t {
+            let (row, to) = ((h * t + i) * all, i * wide + h * d)
+            let j: u64 = 0
+            while j + 4 <= all {
+                let k = j * wide + h * d
+                axpy4(mut z[to..to + d], w[row + j], v[k..k + d], w[row + j + 1], v[k + wide..k + wide + d],
+                    w[row + j + 2], v[k + 2 * wide..k + 2 * wide + d], w[row + j + 3], v[k + 3 * wide..k + 3 * wide + d])
+                j += 4
+            }
+            while j < all {
+                axpy(mut z[to..to + d], w[row + j], v[j * wide + h * d..j * wide + h * d + d])
+                j += 1
+            }
+        }
+    }
+}
+
+priv fn mix_zip(l: ZipLayer, mut e: ZipState, at: u64, dim: u64, t: u64, had: u64) {
+    let hid = dim / 4 * 3
+    let all = had + t
+    fit(mut e.h, t * 3 * hid, 0.0)
+    l.mix.apply(mut e.s, e.x, t, mut e.h.view_of_mut())
+    for i in 0..t {
+        for c in 0..hid { e.layers[at].mixed[(had + i) * hid + c] = e.h[(i * 3 + 1) * hid + c] * squash(e.h[i * 3 * hid + c]) }
+    }
+    fit(mut e.z, t * hid, 0.0)
+    gather_zip(e.w.view_of()[0..t * all], 1, t, all, e.layers[at].mixed, hid, mut e.z.view_of_mut())
+    for i in 0..t {
+        for c in 0..hid { e.z[i * hid + c] = e.z[i * hid + c] * e.h[(i * 3 + 2) * hid + c] }
+    }
+    fit(mut e.y, t * dim, 0.0)
+    l.unmix.apply(mut e.s, e.z, t, mut e.y.view_of_mut())
+    add(mut e.x.view_of_mut(), e.y)
+}
+
+priv fn attend_zip(l: ZipLayer, mut e: ZipState, at: u64, k: u64, heads: u64, t: u64, had: u64) {
+    let wide = heads * ZV
+    let all = had + t
+    l.value[k].apply(mut e.s, e.x, t, mut e.layers[at].values[k].slice_mut(had * wide, all * wide))
+    fit(mut e.z, t * wide, 0.0)
+    gather_zip(e.w, heads, t, all, e.layers[at].values[k], ZV, mut e.z.view_of_mut())
+    fit(mut e.y, l.out[k].n * t, 0.0)
+    l.out[k].apply(mut e.s, e.z, t, mut e.y.view_of_mut())
+    add(mut e.x.view_of_mut(), e.y)
+}
+
+priv fn zip_convolve(c: ZipConv, mut e: ZipState, at: u64, which: u64, dim: u64, kernel: u64, t: u64, keep: bool) {
+    let behind = kernel / 2
+    fit(mut e.h, t * 2 * dim, 0.0)
+    c.up.apply(mut e.s, e.x, t, mut e.h.view_of_mut())
+    fit(mut e.z, t * dim, 0.0)
+    for i in 0..t {
+        let row = i * 2 * dim
+        sigmoids(mut e.h.slice_mut(row + dim, row + 2 * dim))
+        for k in 0..dim { e.layers[at].conv[which][(behind + i) * dim + k] = e.h[row + k] * e.h[row + dim + k] }
+    }
+    for i in 0..t {
+        let x = e.layers[at].conv[which].view_of()
+        let z = i * dim
+        let _ = std.slice.copy_from(mut e.z.slice_mut(z, z + dim), c.near_bias)
+        for u in 0..kernel {
+            if i + u < behind || i + u >= t + behind { continue }
+            mul_add(mut e.z.slice_mut(z, z + dim), c.near.view_of()[u * dim..(u + 1) * dim], x[(i + u) * dim..(i + u + 1) * dim])
+        }
+        if i < kernel || i + kernel >= t {
+            for k in 0..dim {
+                let edge: f32 = 1.0
+                if i < kernel { edge += c.begin[i * dim + k] }
+                if i + kernel >= t { edge += c.end[(kernel + i - t) * dim + k] }
+                e.z[z + k] = e.z[z + k] * edge
+            }
+        }
+        add(mut e.z.slice_mut(z, z + dim), c.past_bias)
+        for u in 0..behind + 1 {
+            mul_add(mut e.z.slice_mut(z, z + dim), c.past.view_of()[u * dim..(u + 1) * dim], x[(i + u) * dim..(i + u + 1) * dim])
+        }
+    }
+    swoosh(mut e.z.view_of_mut(), 1.0, 0.3132617)
+    fit(mut e.y, t * dim, 0.0)
+    c.down.apply(mut e.s, e.z, t, mut e.y.view_of_mut())
+    add(mut e.x.view_of_mut(), e.y)
+    if keep { e.layers[at].conv[which].copy_within(0, t * dim, behind * dim) }
+}
+
+/// As `Encoder.step`: rows of 256 in, half as many of 512 out. The network weighs the end of what it hears, so it is
+/// told where that is.
+pub fn Zip.step(m: Zip, mut e: ZipState, mut rows: [f32], n: u64, keep: bool) requires rows.len() % 1024 == 0 && rows.len() / D0 <= e.most && n > 0 && n * D0 <= rows.len() {
+    let wide = D0
+    let at: u64 = 0
+    copy_to(mut e.cur, rows[0..n * D0])
+    fit(mut e.top, n * E, 0.0)
+    std.slice.fill(mut e.top.view_of_mut(), 0.0)
+    for st in m.stacks {
+        let (dim, t) = (st.dim, (n + st.ds - 1) / st.ds)
+        let past = e.past / st.ds
+        let had = if e.seen / st.ds < past { e.seen / st.ds } else { past }
+        fit(mut e.by, n * dim, 0.0)
+        for i in 0..n {
+            for c in 0..dim { e.by[i * dim + c] = if c < wide { e.cur[i * wide + c] } else { 0.0 } }
+        }
+        fit(mut e.x, t * dim, 0.0)
+        std.slice.fill(mut e.x.view_of_mut(), 0.0)
+        for i in 0..t * st.ds {
+            let r = if i < n { i } else { n - 1 }
+            axpy(mut e.x.slice_mut(i / st.ds * dim, (i / st.ds + 1) * dim), st.down[i % st.ds], e.by.view_of()[r * dim..(r + 1) * dim])
+        }
+        for l in st.layers {
+            copy_to(mut e.orig, e.x)
+            weigh_zip(l, st, mut e, at, t, had)
+            zip_ffn(l.ffn[0], mut e, t)
+            mix_zip(l, mut e, at, dim, t, had)
+            attend_zip(l, mut e, at, 0, st.heads, t, had)
+            zip_convolve(l.conv[0], mut e, at, 0, dim, st.kernel, t, keep)
+            zip_ffn(l.ffn[1], mut e, t)
+            bypass_zip(e.orig, mut e.x.view_of_mut(), l.half)
+            attend_zip(l, mut e, at, 1, st.heads, t, had)
+            zip_convolve(l.conv[1], mut e, at, 1, dim, st.kernel, t, keep)
+            zip_ffn(l.ffn[2], mut e, t)
+            l.norm.apply(mut e.x.view_of_mut())
+            bypass_zip(e.orig, mut e.x.view_of_mut(), l.whole)
+            if keep && had + t > past {
+                let gone = had + t - past
+                let room = (e.past + e.most) / st.ds
+                for c in 0..st.heads * ZQ { e.layers[at].keys.copy_within(c * room, c * room + gone, past) }
+                let hid = dim / 4 * 3
+                e.layers[at].mixed.copy_within(0, gone * hid, past * hid)
+                for k in 0..2 { e.layers[at].values[k].copy_within(0, gone * st.heads * ZV, past * st.heads * ZV) }
+            }
+            at += 1
+        }
+        fit(mut e.cur, n * dim, 0.0)
+        for i in 0..n {
+            let _ = std.slice.copy_from(mut e.cur.slice_mut(i * dim, (i + 1) * dim), e.x.view_of()[i / st.ds * dim..(i / st.ds + 1) * dim])
+        }
+        if st.ds > 1 { bypass_zip(e.by, mut e.cur.view_of_mut(), st.combine) }
+        // the last stack that has a channel is the one heard
+        for i in 0..n {
+            let _ = std.slice.copy_from(mut e.top.slice_mut(i * E, i * E + dim), e.cur.view_of()[i * dim..(i + 1) * dim])
+        }
+        wide = dim
+    }
+    for i in 0..(n + 1) / 2 {
+        let next = if 2 * i + 1 < n { 2 * i + 1 } else { 2 * i }
+        for c in 0..E { rows[i * E + c] = m.halve[0] * e.top[2 * i * E + c] + m.halve[1] * e.top[next * E + c] }
+    }
+    if keep { e.seen += n }
+}

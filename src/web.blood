@@ -1,0 +1,138 @@
+/// The engine for other languages: the same functions in a browser (wasm32), as a C library, behind JNI.
+/// Whatever has something to say leaves it to be fetched with `nyxper_read` and returns how many bytes it is.
+namespace nyxper
+
+/// A room owns the speech model and everyone who talks in it.
+struct Room { m: Model, v: Vad, w: Vec<Whole>, past: Past, who: Vec<Turn>, out: Vec<u8> }
+struct Desk { t: Translator, out: Vec<u8> }
+struct Asked { m: Lid, out: Vec<u8> }
+
+/// `finals`: 1 to hear every finished utterance once more here, 0 when somebody else does it with `nyxper_hear`.
+/// 0 comes back when a file is not right. The bytes may be freed afterwards.
+@export("nyxper_open")
+pub fn open(model: [u8], vad: [u8], finals: u32) -> u64 {
+    try {
+        let m = Model.read(model)?
+        let w: Vec<Whole> = if finals != 0 { [Whole.new(m)] } else { [] }
+        std.hot.box_new(Room { m, v: Vad.read(vad)?, w, past: Past.new(), who: [], out: [] })
+    } catch { BadModel { .. } => 0 }
+}
+
+/// Another person in the room, who speaks `lang` ("en", or nothing for the pack's first language); gives their number,
+/// or 4294967295 when the pack does not know the language.
+@export("nyxper_join")
+pub fn join(room: u64, lang: [u8]) -> u32 {
+    std.hot.with_box_mut<Room, u32>(room) { mut r =>
+        match r.m.lang(std.text.from_utf8_lossy(lang)) {
+            .Some(l) => {
+                r.who.push(Turn.new(r.m, l))
+                (r.who.len() - 1).to_u32()
+            }
+            .None => 0xffff_ffffu32
+        }
+    }
+}
+
+/// Gives 16 kHz mono samples of person `who` (`last`: they are leaving). The news are lines: `~words that may still
+/// change`, `=from ms, to ms, a settled sentence` and, when a later one made an earlier one clearer, `<from ms, the
+/// earlier sentence as it should have been`, separated by tabs.
+@export("nyxper_push")
+pub fn push(room: u64, who: u32, x: [f32], last: u32) -> u32 {
+    std.hot.with_box_mut<Room, u32>(room) { mut r =>
+        let i = who.to_u64()
+        if i >= r.who.len() { return 0 }
+        let news: Vec<Heard> = []
+        r.who[i].push(r.m, r.v, mut r.w, x, mut news)
+        if last != 0 { r.who[i].finish(r.m, mut r.w, mut news) }
+        let all = ""
+        for h in news {
+            all = match h {
+                .Words(s) => "$all~$s\n"
+                .Sentence { text, from, to } => "$all=${from / 16}\t${to / 16}\t$text\n"
+                .Again { text, from } => "$all<${from / 16}\t$text\n"
+            }
+        }
+        r.out = std.bytes.of_str(all)
+        r.out.len().to_u32()
+    }
+}
+
+/// How many samples ago the utterance that person `who` is in began; 0 when they are silent.
+@export("nyxper_open_for")
+pub fn open_for(room: u64, who: u32) -> u32 {
+    std.hot.with_box<Room, u32>(room) { r => if who.to_u64() < r.who.len() { r.who[who.to_u64()].open().to_u32() } else { 0 } }
+}
+
+/// Hears up to 30 s of `lang` once more, as a whole; `id` is a number of your own. A line with the text, then one for
+/// every earlier call whose text is better understood now: its number, a tab, the new text.
+@export("nyxper_hear")
+pub fn hear_again(room: u64, id: u32, lang: [u8], x: [f32]) -> u32 {
+    std.hot.with_box_mut<Room, u32>(room) { mut r =>
+        if r.w.len() == 0 { r.w.push(Whole.new(r.m)) }
+        let n = if x.len() < 480000 { x.len() } else { 480000 }
+        r.out = match r.m.lang(std.text.from_utf8_lossy(lang)) {
+            .Some(l) => {
+                let again: Vec<(u32, str)> = []
+                let all = r.past.hear(r.m, mut r.w[0], l, id, x[0..n], mut again)
+                for (k, text) in again { all = "$all\n$k\t$text" }
+                std.bytes.of_str(all)
+            }
+            .None => []
+        }
+        r.out.len().to_u32()
+    }
+}
+
+/// Copies what the last call had to say into `to`, as much of it as fits.
+@export("nyxper_read")
+pub fn read(room: u64, mut to: [u8]) -> u32 { give(std.hot.with_box<Room, Vec<u8>>(room) { r => r.out.clone() }, mut to) }
+
+@export("nyxper_close")
+pub fn close(room: u64) { let _ = std.hot.try_box_drop<Room>(room) }
+
+/// A Firefox translation model, the vocabulary of the language it reads and that of the one it writes (empty: the same).
+@export("nyxper_tongue")
+pub fn tongue(model: [u8], from: [u8], into: [u8]) -> u64 {
+    try { std.hot.box_new(Desk { t: Translator.read(model, from, into)?, out: [] }) } catch { BadModel { .. } => 0 }
+}
+
+/// The sentence in the other language.
+@export("nyxper_say")
+pub fn say(desk: u64, text: [u8]) -> u32 {
+    std.hot.with_box_mut<Desk, u32>(desk) { mut d =>
+        d.out = std.bytes.of_str(d.t.say(std.text.from_utf8_lossy(text)))
+        d.out.len().to_u32()
+    }
+}
+
+/// The sentence without what its speaker took back, written over it: it never grows. Gives its new length.
+@export("nyxper_mend")
+pub fn mended(mut text: [u8]) -> u32 { give(std.bytes.of_str(mend(std.text.from_utf8_lossy(text))), mut text) }
+
+@export("nyxper_said")
+pub fn said(desk: u64, mut to: [u8]) -> u32 { give(std.hot.with_box<Desk, Vec<u8>>(desk) { d => d.out.clone() }, mut to) }
+
+@export("nyxper_hush")
+pub fn hush(desk: u64) { let _ = std.hot.try_box_drop<Desk>(desk) }
+
+/// TinyASR's language detector.
+@export("nyxper_ask")
+pub fn ask_open(model: [u8]) -> u64 { try { std.hot.box_new(Asked { m: Lid.read(model)?, out: [] }) } catch { BadModel { .. } => 0 } }
+
+/// The five likeliest languages of up to 30 s of speech: lines of a code, a tab and how likely, in thousandths.
+@export("nyxper_which")
+pub fn which(asked: u64, x: [f32]) -> u32 {
+    std.hot.with_box_mut<Asked, u32>(asked) { mut a =>
+        a.out = std.bytes.of_str(a.m.top(x))
+        a.out.len().to_u32()
+    }
+}
+
+@export("nyxper_told")
+pub fn told(asked: u64, mut to: [u8]) -> u32 { give(std.hot.with_box<Asked, Vec<u8>>(asked) { a => a.out.clone() }, mut to) }
+
+priv fn give(from: [u8], mut to: [u8]) -> u32 {
+    let n = if to.len() < from.len() { to.len() } else { from.len() }
+    for i in 0..n { to[i] = from[i] }
+    n.to_u32()
+}

@@ -1,0 +1,8 @@
+models/
+oracle/
+__pycache__/
+web/words/
+# the typeface of the site belongs to NYXON; without it the page uses the next one
+web/nyxon.woff2
+data/wav/
+.wrangler/

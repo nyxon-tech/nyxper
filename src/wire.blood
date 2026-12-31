@@ -1,0 +1,174 @@
+/// The files other engines ship, read as they are: protocol buffers (Silero's ONNX, SentencePiece's vocabulary), Marian's
+/// binary models and TinyASR's language detector.
+namespace nyxper
+
+/// One field of a message: its number, its value when it is a number, and where its bytes are.
+@derive(Copy)
+pub struct Field { id: u64, value: u64, from: u64, to: u64 }
+
+/// The fields of the message in `b[from..to]`.
+pub fn fields(b: [u8], from: u64, to: u64) -> Vec<Field> fails { BadModel } {
+    if to > b.len() || from > to { fail BadModel { what: "the file ends early" } }
+    let out: Vec<Field> = []
+    let i = from
+    while i < to {
+        let (key, a) = varint(b, i, to)?
+        let id = key / 8
+        match key % 8 {
+            0 => {
+                let (value, z) = varint(b, a, to)?
+                out.push(Field { id, value, from: a, to: z })
+                i = z
+            }
+            2 => {
+                let (n, z) = varint(b, a, to)?
+                if n > to - z { fail BadModel { what: "the file ends early" } }
+                out.push(Field { id, value: 0, from: z, to: z + n })
+                i = z + n
+            }
+            1 | 5 => {
+                let z = a + (if key % 8 == 1 { 8u64 } else { 4u64 })
+                if z > to { fail BadModel { what: "the file ends early" } }
+                out.push(Field { id, value: 0, from: a, to: z })
+                i = z
+            }
+            _ => fail BadModel { what: "not a model this engine knows" }
+        }
+    }
+    out
+}
+
+priv fn varint(b: [u8], from: u64, to: u64) -> (u64, u64) fails { BadModel } {
+    let n: u64 = 0
+    let i = from
+    let shift: u64 = 0
+    while i < to && shift < 63 {
+        n = n | ((b[i] & 127).to_u64() << shift)
+        i += 1
+        if b[i - 1] < 128 { return (n, i) }
+        shift += 7
+    }
+    fail BadModel { what: "the file ends early" }
+}
+
+/// `count` little-endian f32 from byte `at` on.
+pub fn floats_at(b: [u8], at: u64, count: u64) -> Vec<f32> fails { BadModel } {
+    if at > b.len() || count > (b.len() - at) / 4 { fail BadModel { what: "the file ends early" } }
+    Vec.from_fn(count) { i => std.f32.from_bits(std.bytes.load_u32_le(b, at + i * 4)) }
+}
+
+/// Where the weights of an ONNX model are: byte and length by name, those of the graphs inside its nodes too.
+pub fn onnx(b: [u8]) -> Map<str, (u64, u64)> fails { BadModel } {
+    let out: Map<str, (u64, u64)> = Map.new()
+    for f in fields(b, 0, b.len())? { if f.id == 7 { weights(b, f, mut out)? } }
+    out
+}
+
+priv fn weights(b: [u8], graph: Field, mut out: Map<str, (u64, u64)>) fails { BadModel } {
+    for f in fields(b, graph.from, graph.to)? {
+        if f.id == 5 {
+            let name = ""
+            let at: (u64, u64) = (0, 0)
+            for t in fields(b, f.from, f.to)? {
+                if t.id == 8 { name = std.text.from_utf8_lossy(b[t.from..t.to]) }
+                if t.id == 9 { at = (t.from, t.to - t.from) }
+            }
+            out.insert(move name, at)
+        }
+        if f.id == 1 { for a in fields(b, f.from, f.to)? { if a.id == 5 { for g in fields(b, a.from, a.to)? { if g.id == 6 { weights(b, g, mut out)? } } } } }
+    }
+}
+
+/// The pieces of a SentencePiece vocabulary and their scores; one that takes no part in the search scores -1e9.
+pub fn vocabulary(b: [u8]) -> (Vec<str>, Vec<f32>) fails { BadModel } {
+    let pieces: Vec<str> = []
+    let scores: Vec<f32> = []
+    for f in fields(b, 0, b.len())? {
+        if f.id != 1 { continue }
+        let (piece, score, normal) = ("", 0.0f32, true)
+        for p in fields(b, f.from, f.to)? {
+            if p.id == 1 { piece = std.text.from_utf8_lossy(b[p.from..p.to]) }
+            if p.id == 2 { score = floats_at(b, p.from, 1)?[0] }
+            if p.id == 3 { normal = p.value == 1 }
+        }
+        pieces.push(piece)
+        scores.push(if normal { score } else { -1.0e9 })
+    }
+    (pieces, scores)
+}
+
+@derive(Copy)
+priv struct Slab { int: bool, rows: u64, cols: u64, at: u64 }
+
+/// The tensors of a Marian model (`.bin`, int8 as intgemm keeps it before packing).
+pub struct Marian { slabs: Map<str, Slab> }
+
+pub fn Marian.read(b: [u8]) -> Marian fails { BadModel } {
+    let r = std.bytes.Reader.new(b)
+    let version = cut(r.u64_le())?
+    let n = cut(r.u64_le())?
+    if version != 1 || n > 4096 { fail BadModel { what: "not a Marian model" } }
+    let heads: Vec<(u64, u64, u64, u64)> = []
+    for _ in 0..n { heads.push((cut(r.u64_le())?, cut(r.u64_le())?, cut(r.u64_le())?, cut(r.u64_le())?)) }
+    let names: Vec<str> = []
+    for h in heads {
+        let raw = cut(r.take(h.0))?
+        names.push(std.text.from_utf8_lossy(raw).replace("\0", ""))
+    }
+    let shapes: Vec<(u64, u64)> = []
+    for h in heads {
+        let (rows, cols) = (1u64, 1u64)
+        for _ in 0..h.2 {
+            rows = cols
+            cols = cut(r.u32_le())?.to_u64()
+        }
+        shapes.push((rows, cols))
+    }
+    cut(r.skip(cut(r.u64_le())?))?
+    let slabs: Map<str, Slab> = Map.new()
+    for i in 0..n {
+        let at = r.pos()
+        cut(r.skip(heads[i].3))?
+        slabs.insert(names[i].clone(), Slab { int: heads[i].1 == 0x4101, rows: shapes[i].0, cols: shapes[i].1, at })
+    }
+    Marian { slabs }
+}
+
+priv fn Marian.slab(m: Marian, name: str) -> Slab fails { BadModel } {
+    match m.slabs.get_view_str(name) {
+        .Some(s) => s
+        .None => fail BadModel { what: "no tensor $name" }
+    }
+}
+
+pub fn Marian.knows(m: Marian, name: str) -> bool { m.slabs.get_view_str(name) is .Some(_) }
+
+/// Rows and columns, as the file says them.
+pub fn Marian.shape(m: Marian, name: str) -> (u64, u64) fails { BadModel } {
+    let s = m.slab(name)?
+    (s.rows, s.cols)
+}
+
+pub fn Marian.row(m: Marian, b: [u8], name: str, count: u64) -> Vec<f32> fails { BadModel } {
+    let s = m.slab(name)?
+    if s.int || s.rows * s.cols != count { fail BadModel { what: "$name is not $count numbers" } }
+    floats_at(b, s.at, count)?
+}
+
+/// An int8 matrix, `n` outputs by `k` inputs. The file keeps it output after output, whatever its shape says.
+pub fn Marian.matrix(m: Marian, b: [u8], name: str, n: u64, k: u64, move bias: Vec<f32>) -> I8 fails { BadModel } {
+    let s = m.slab(name)?
+    if !s.int || s.rows * s.cols != n * k || s.rows != n && s.rows != k || n % 8 != 0 || k % 4 != 0 || bias.len() != n { fail BadModel { what: "$name is not an int8 matrix of $n by $k" } }
+    let scale = 1.0 / floats_at(b, s.at + n * k, 1)?[0]
+    I8.pack(n, k, k, b[s.at..s.at + n * k], Vec.filled(n, scale), bias)
+}
+
+test "a field is a number, a text or a message in a message" {
+    let b: [u8; 9] = [8, 172, 2, 18, 4, 10, 2, 104, 105]
+    let f = fields(b, 0, 9) catch { _ => [] }
+    assert f.len() == 2 && f[0].id == 1 && f[0].value == 300 && f[1].id == 2
+    let g = fields(b, f[1].from, f[1].to) catch { _ => [] }
+    assert g.len() == 1 && std.text.from_utf8_lossy(b[g[0].from..g[0].to]) == "hi"
+    let cut_short = fields(b, 0, 6) catch { _ => [] }
+    assert cut_short.len() == 0
+}

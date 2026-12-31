@@ -1,0 +1,106 @@
+/// 80 log-mel energies per 10 ms of 16 kHz audio, as Kaldi computes them.
+namespace nyxper
+
+pub const BINS: u64 = 80
+const FRAME: u64 = 400
+const SHIFT: u64 = 160
+const FFT: u64 = 512
+
+pub struct Fbank {
+    window: Vec<f32>
+    /// First bin and weights of every mel triangle.
+    mel: Vec<(u64, Vec<f32>)>
+    cos: Vec<f32>
+    sin: Vec<f32>
+    re: Vec<f32>
+    im: Vec<f32>
+}
+
+priv fn mel_of(hz: f64) -> f64 { 1127.0 * (1.0 + hz / 700.0).ln() }
+
+pub fn Fbank.new() -> Fbank {
+    let pi: f64 = 3.141592653589793
+    let window = Vec.from_fn(FRAME) { i => (0.5 - 0.5 * (2.0 * pi * i.to_f64() / 399.0).cos()).pow(0.85).to_f32() }
+    let lo = mel_of(20.0)
+    let step = (mel_of(7600.0) - lo) / 81.0
+    let mel: Vec<(u64, Vec<f32>)> = []
+    for b in 0..BINS {
+        let l = lo + b.to_f64() * step
+        let (c, r) = (l + step, l + 2.0 * step)
+        let first = FFT
+        let w: Vec<f32> = []
+        for i in 0..FFT / 2 {
+            let m = mel_of(i.to_f64() * 16000.0 / 512.0)
+            if m > l && m < r {
+                if first == FFT { first = i }
+                w.push((if m <= c { (m - l) / (c - l) } else { (r - m) / (r - c) }).to_f32())
+            }
+        }
+        mel.push((first, move w))
+    }
+    let cos = Vec.from_fn(FFT / 2) { k => (2.0 * pi * k.to_f64() / 512.0).cos().to_f32() }
+    let sin = Vec.from_fn(FFT / 2) { k => (-2.0 * pi * k.to_f64() / 512.0).sin().to_f32() }
+    Fbank { window, mel, cos, sin, re: Vec.filled(FFT, 0.0), im: Vec.filled(FFT, 0.0) }
+}
+
+/// Frames of a finished recording of `n` samples.
+pub fn frames_total(n: u64) -> u64 { (n + SHIFT / 2) / SHIFT }
+
+/// Frames that need nothing past the first `n` samples.
+pub fn frames_ready(n: u64) -> u64 { if n < 280 { 0 } else { (n - 280) / SHIFT + 1 } }
+
+/// The first sample frame `i` reads.
+pub fn frame_start(i: u64) -> u64 { if i == 0 { 0 } else { i * SHIFT - 120 } }
+
+/// Appends frame `i` of the audio whose samples from `off` on are `x`, mirrored past either end.
+pub fn Fbank.frame(mut f: Fbank, x: [f32], off: u64, i: u64, mut out: Vec<f32>) {
+    let n = (off + x.len()).to_i64()
+    let start = (i * SHIFT).to_i64() - 120
+    let w: [f32; 400] = [0.0; 400]
+    let sum: f32 = 0.0
+    for j in 0..FRAME {
+        let s = start + j.to_i64()
+        while s < 0 || s >= n { s = if s < 0 { -s - 1 } else { 2 * n - 1 - s } }
+        w[j] = x[s.to_u64() - off]
+        sum += w[j]
+    }
+    let mean = sum / 400.0
+    for j in 0..FRAME { w[j] = w[j] - mean }
+    let bits: u64 = 9
+    let before = w[0]
+    for j in 0..FFT {
+        let v: f32 = if j < FRAME { (w[j] - 0.97 * before) * f.window[j] } else { 0.0 }
+        if j < FRAME { before = w[j] }
+        let r = j.reverse_bits() >> (64 - bits)
+        f.re[r] = v
+        f.im[r] = 0.0
+    }
+    // ponytail: a plain complex FFT of real input, about 3 us a frame; pack even/odd if it ever shows up
+    let len: u64 = 2
+    while len <= FFT {
+        let half = len / 2
+        let step = FFT / len
+        let at: u64 = 0
+        while at < FFT {
+            for k in 0..half {
+                let (c, s) = (f.cos[k * step], f.sin[k * step])
+                let (a, b) = (at + k, at + k + half)
+                let (tr, ti) = (f.re[b] * c - f.im[b] * s, f.re[b] * s + f.im[b] * c)
+                f.re[b] = f.re[a] - tr
+                f.im[b] = f.im[a] - ti
+                f.re[a] = f.re[a] + tr
+                f.im[a] = f.im[a] + ti
+            }
+            at += len
+        }
+        len *= 2
+    }
+    for m in f.mel {
+        let e: f32 = 0.0
+        for k in 0..m.1.len() {
+            let (r, q) = (f.re[m.0 + k], f.im[m.0 + k])
+            e += m.1[k] * (r * r + q * q)
+        }
+        out.push(e.max(0.00000011920929).ln())
+    }
+}

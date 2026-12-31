@@ -1,0 +1,315 @@
+/// What a speaker took back, taken out: "on Tuesday, no sorry, on Wednesday" becomes "on Wednesday". People take
+/// something back in one shape: the wrong words, a phrase that takes them back, and then the right words, which
+/// repeat a part of the wrong ones. Only what has that shape goes; everything else stays as it was said.
+namespace nyxper
+
+/// Words people double in earnest ("very very").
+const TWICE: str = " خیلی کم یکی تند آره بله نه یواش زود دونه تک آرام بدو سلام باشه دانه رفته پاره تکه تیکه جدا راه بهبه نهنه چندتا دوتا نم دسته گروه جفت میو نفس پچ هق غر نق عقب جلو قدم ذره قطره لحظه اوه وای های قاه خش جیک تق زار ورق پله گاه خط زنده باز چپ تکان او آروم چند حساب he knock very really no yes so bye okay had that many long far more yeah well again ha there now please "
+const NUMBERS: str = " صفر یک یه دو سه چهار پنج شش شیش هفت هشت ده یازده دوازده سیزده چهارده پانزده پونزده شانزده شونزده هفده هیفده هجده هیجده نوزده بیست سی چهل پنجاه شصت هفتاد هشتاد نود صد دویست سیصد چهارصد پانصد پونصد ششصد شیشصد هفتصد هشتصد نهصد هزار میلیون میلیارد نیم zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand million billion half سوم first second third fourth fifth sixth seventh eighth ninth tenth twelfth twentieth thirtieth "
+/// What makes the word before it a number: "نه" is nine before one of these and no elsewhere.
+const COUNTED: str = " درصد هزار میلیون میلیارد نفر تا تومن تومان ساعت روز ماه سال هفته دقیقه ثانیه کیلو متر صبح شب "
+/// Beginnings too weak to say that a new sentence corrects the one before.
+const WHO: str = " من ما تو شما او اون این i we you he she it they this that there "
+
+/// Beginnings that say little by themselves, so that beginning with one again is telling.
+const LINKS: str = " به از در با برای تا توی تو سر روی رو زیر بین واسه از on in at to for from by with of the a an about until under over between next last since "
+
+/// Phrases that take something back, and those that do so only now and then. Compared letter by letter without
+/// spaces, so "می خوام" and "می‌خوام" are one, but never by fewer words than the phrase has.
+const CLEAR: str = "ببخشید|ببخشین|معذرت|معذرت میخوام|معذرت میخواهم|عذر میخوام|عذر میخواهم|عذرخواهی میکنم|پوزش|پوزش میخوام|پوزش میخواهم|شرمنده|جسارتا|اشتباه|اشتباه گفتم|اشتباه کردم|اشتباه شد|اشتباه میکنم|نه اشتباهه|غلط گفتم|غلطه|اصلاح میکنم|اصلاح میشه|تصحیح میکنم|بذار اصلاح کنم|بذار درست بگم|بذارید اصلاح کنم|بذار درستش کنم|چی دارم میگم|چی میگم|چی گفتم|حرفمو پس میگیرم|حرفم رو پس میگیرم|پسش میگیرم|نشنیده بگیر|نشنیده بگیرید|اینو نشنیده بگیر|اینو پاک کن|خط بزن|قاطی کردم|گیج شدم|درستش|درستش اینه|درستش اینه که|درستش میشه|درستترش|دقیقترش|دقیقتر بگم|به عبارت بهتر|زبونم نچرخید|از دهنم پرید|حواسم نبود|حواسم پرت شد|یادم اومد|الان یادم اومد|نه نه|نه بابا|نه اون نه|نه اون|که نه|یعنی نه|ای وای|ای بابا|آخ|عه|صبر کن|صبر کنید|صبر کن ببینم|وایسا|وایسا ببینم|ولش|ولش کن|بیخیال|اونو ولش کن|یه لحظه|یک لحظه|شوخی کردم|دروغ گفتم|اصلاحیه|وای|خیر|نخیر|چیز|چیزه|اه|اوه|بهتره بگم|یا بهتره بگم|بهتر بگم|یا بهتر بگم|sorry|im sorry|apologies|my apologies|excuse me|pardon|pardon me|i beg your pardon|my mistake|my bad|my error|silly me|i misspoke|i stand corrected|im wrong|i was wrong|wrong|correction|let me correct that|let me correct myself|let me fix that|let me rephrase|let me rephrase that|let me start over|let me try again|scratch that|strike that|check that|make that|forget that|ignore that|cancel that|i take that back|take that back|no wait|wait|wait no|one second|wait a second|wait a minute|hang on|hold on|hold on a second|i tell a lie|what am i saying|i got that wrong|i said that wrong|that came out wrong|thats wrong|thats not right|thats not it|that should be|i should say|slip of the tongue|wrong word|oops|whoops|never mind|i meant|i meant to say|i mean to say|or rather|better yet|no no|well no|uh|um|er|erm|oh|ah|ugh|gosh|hmm"
+const SOFT: str = "نه|یعنی|منظورم|منظورم اینه|منظورم اینه که|منظورم این بود|منظورم این بود که|در واقع|در اصل|راستش|در حقیقت|البته|no|nope|nah|actually|or actually|i mean|well|that is|to be precise|to be exact"
+
+/// A word, or a number of several words, to be compared with others.
+struct Unit { from: u64, to: u64, key: str, number: bool }
+
+/// A word without its punctuation and capitals.
+pub fn bare(w: str) -> str {
+    let out = ""
+    for c in w.lower().chars() { if std.text.is_alphanumeric(c) { std.text.push_char(mut out, c) } }
+    out
+}
+
+/// Words that come twice around a comma only when somebody stammers.
+const STAMMERED: str = " من ما تو شما و که اما ولی پس i we he she they and but so because if "
+
+priv fn listed(list: str, w: str) -> bool { w.len() > 0 && list.contains(" $w ") }
+
+/// The word without what closes a quotation.
+priv fn unquoted(w: str) -> str { w.replace("\"", "").replace("»", "").replace(")", "").replace("”", "") }
+
+/// Does a sentence end with this word?
+pub fn closes(w: str) -> bool {
+    let u = unquoted(w)
+    for m in [".", "?", "!", "؟", "…", "。", "！", "？", "।", "۔", "։", "။", "។"] { if u.ends_with(m) { return true } }
+    false
+}
+
+priv fn trails(w: str) -> bool { w.ends_with("-") || w.ends_with("...") || w.ends_with("…") }
+
+priv fn pauses(w: str) -> bool {
+    let u = unquoted(w)
+    for m in [",", "،", "-", "–", ";", "؛", ":"] { if u.ends_with(m) { return true } }
+    closes(w)
+}
+
+/// A word without the stops and commas after it.
+priv fn plain_end(w: str) -> str {
+    let out = w.clone()
+    let before = out.len() + 1
+    while pauses(out) && out.len() < before { before = out.len(); for m in [".", "?", "!", "؟", "…", ",", "،", "-", "–", ";", "؛", ":", "\"", "»", ")", "”", "。", "！", "？", "।", "۔", "։", "။", "។"] { if out.ends_with(m) { out = out[0..out.len() - m.len()].clone() } } }
+    out
+}
+
+/// Is the bare word `w[i]` a part of a number?
+priv fn counts(w: [str], raw: [str], i: u64) -> bool {
+    if w[i].len() == 0 { return false }
+    // the "oh" in a telephone number
+    if w[i] == "oh" { return i > 0 && i + 1 < w.len() && listed(NUMBERS, w[i - 1]) && listed(NUMBERS, w[i + 1]) }
+    if w[i] != "نه" { return w[i].byte(0) <= '9' || listed(NUMBERS, w[i]) || w[i].ends_with("م") && listed(NUMBERS, w[i][0..w[i].len() - 2]) }
+    if i > 0 && i + 1 < w.len() && (w[i - 1] == "ده" && w[i + 1] == "هشت" || w[i - 1] == "هشت" && w[i + 1] == "ده") { return true }
+    if pauses(raw[i]) && !(i > 0 && w[i - 1] == "ساعت") { return false }
+    if i > 0 && w[i - 1] == "ساعت" || i > 1 && w[i - 1] == "و" && listed(NUMBERS, w[i - 2]) { return true }
+    i + 1 < w.len() && listed(COUNTED, w[i + 1]) || i + 2 < w.len() && w[i + 1] == "و" && listed(NUMBERS, w[i + 2])
+}
+
+/// The words `first..end`, a number in one piece.
+priv fn units(w: [str], raw: [str], first: u64, end: u64) -> Vec<Unit> {
+    let out: Vec<Unit> = []
+    let i = first
+    while i < end {
+        let j = i + 1
+        let number = counts(w, raw, i)
+        while number && j < end && !pauses(raw[j - 1]) {
+            if counts(w, raw, j) { j += 1 } else if j + 1 < end && listed(" و and point ممیز ", w[j]) && counts(w, raw, j + 1) { j += 2 } else { break }
+        }
+        out.push(Unit { from: i, to: j, key: std.text.join(w[i..j].to_vec(), " "), number })
+        i = j
+    }
+    out
+}
+
+/// Two words of one kind, by how they end: Tuesday and Wednesday.
+priv fn alike(a: Unit, b: Unit, least: u64) -> bool {
+    if a.number || b.number { return a.number && b.number }
+    let x: Vec<std.text.Char> = []
+    let y: Vec<std.text.Char> = []
+    for c in a.key.chars() { x.push(c) }
+    for c in b.key.chars() { y.push(c) }
+    let n: u64 = 0
+    while n < x.len() && n < y.len() && x[x.len() - 1 - n] == y[y.len() - 1 - n] { n += 1 }
+    n >= least
+}
+
+/// How many words from `w[i]` on are a phrase of `list`; 0 for none.
+priv fn phrase(list: str, w: [str], raw: [str], i: u64) -> u64 {
+    let best: u64 = 0
+    for p in list.split("|") {
+        let want = p.replace(" ", "")
+        let got = ""
+        let j = i
+        // "یعنی نه" takes back, "یعنی نه درصد" says nine
+        while j < w.len() && got.len() < want.len() && (j == i || !pauses(raw[j - 1]) && !(w[j] == "نه" && counts(w, raw, j))) {
+            got = "$got${w[j]}"
+            j += 1
+        }
+        if got == want && j - i > best && j - i > p.count(" ") { best = j - i }
+    }
+    best
+}
+
+/// The wrong words said once more to deny them: "in Spain, did I say Spain, in Portugal", "by noon, not noon, by three".
+priv fn denied(w: [str], raw: [str], i: u64, j: u64) -> u64 {
+    let said = phrase("did i say|گفتم", w, raw, j)
+    let k = if said > 0 { j + said } else if listed(" not نه ", w[j]) { j + 1 } else { return 0 }
+    let from = k
+    while k < w.len() && k - from < 4 {
+        let known = false
+        for p in (if i > 8 { i - 8 } else { 0 })..i { if w[p] == w[k] { known = true } }
+        if !known { return 0 }
+        k += 1
+        if pauses(raw[k - 1]) { return k - j }
+    }
+    0
+}
+
+priv fn twice(a: [str], raw: [str], i: u64, n: u64) -> bool {
+    if raw[i].contains("\"") || raw[i].contains("«") { return false }
+    if i + 2 * n > a.len() { return false }
+    let (number, digits) = (true, false)
+    for k in i..i + n {
+        if a[k].len() == 0 || a[k] != a[k + n] { return false }
+        if counts(a, raw, k) { digits = true } else if a[k] != "و" { number = false }
+    }
+    // digits are read out in pairs, and "a project, a project like no other" says something
+    if number && digits || closes(raw[i + n - 1]) && !trails(raw[i + n - 1]) { return false }
+    if n > 1 || trails(raw[i]) { return true }
+    !listed(TWICE, a[i]) && (!pauses(raw[i]) || listed(LINKS, a[i]) || listed(STAMMERED, a[i]) || i + 2 < a.len() && a[i + 2] == a[i])
+}
+
+/// Was the word broken off and then said whole ("the cust customer"), perhaps after another try (`again`)?
+priv fn broken(a: [str], raw: [str], i: u64, again: bool) -> bool {
+    if i + 1 >= a.len() || a[i].len() == 0 || a[i].len() >= a[i + 1].len() || !a[i + 1].starts_with(a[i]) { return false }
+    if again || trails(raw[i]) || listed(" می نمی ", a[i]) && raw[i + 1].contains("\u{200c}") { return true }
+    if listed(" می نمی ", a[i]) { return false }
+    if closes(raw[i]) || counts(a, raw, i) { return false }
+    !listed(KNOWN, a[i]) || i + 2 < a.len() && a[i + 1].len() < a[i + 2].len() && a[i + 2].starts_with(a[i + 1]) && !listed(KNOWN, a[i + 1])
+}
+
+/// Said twice or more in a row, kept once; what was broken off goes too.
+priv fn once(words: [str]) -> Vec<str> {
+    let keep: Vec<str> = []
+    let plain: Vec<str> = []
+    for w in words { plain.push(bare(w)) }
+    let i: u64 = 0
+    let again = false
+    while i < words.len() {
+        again = broken(plain, words, i, again)
+        let skip: u64 = if again { 1 } else { 0 }
+        let same: u64 = 1
+        while i + same < words.len() && plain[i + same] == plain[i] && plain[i].len() > 0 { same += 1 }
+        // nobody means a word four times, or a digit five times
+        if same > (if counts(plain, words, i) { 4 } else { 3 }) { skip = same - 1 }
+        for n in [5u64, 4u64, 3u64, 2u64, 1u64] { if skip == 0 && twice(plain, words, i, n) { skip = n } }
+        if skip == 0 {
+            keep.push(words[i].clone())
+            skip = 1
+        }
+        i += skip
+    }
+    keep
+}
+
+/// Where the words begin that the phrase `i..j` takes back; `i` when it takes nothing back. `clear`: the phrase leaves
+/// no doubt; `paused`: there was a pause around it.
+priv fn taken(w: [str], raw: [str], i: u64, j: u64, clear: bool, paused: bool) -> u64 {
+    // only what was said since the sentence began, or the sentence just closed
+    let first = i
+    while first > 0 && i - first < 14 && (first == i || !closes(raw[first - 1])) { first -= 1 }
+    let a = units(w, raw, first, i)
+    let b = units(w, raw, j, w.len())
+    let n = a.len()
+    if n == 0 || b.len() == 0 { return i }
+    // it begins again with the same word: "on Tuesday, sorry, on Wednesday"
+    let s = n
+    while s > 0 {
+        s -= 1
+        if a[s].key != b[0].key { continue }
+        let other: u64 = 0
+        let long = n - s
+        let more: u64 = 0
+        for k in 1..long { if k < b.len() && (a[s + k].key == b[k].key || alike(a[s + k], b[k], 3)) { more += 1 } }
+        for k in s + 1..n { for m in 1..b.len() { if m < 6 && a[k].key == b[m].key { other += 1 } } }
+        let whole = long > 1 && long <= b.len() && a[n - 1].key == b[long - 1].key
+        if whole || !listed(WHO, b[0].key) && (long > 1 && more * 2 >= long - 1 || clear && long > 1 && (long <= 4 || other > 0) || long == 2 && listed(LINKS, b[0].key)) { return a[s].from }
+        break
+    }
+    // it ends with the same words: "eight percent, correction, nine percent"
+    let t = if n < b.len() { n } else { b.len() }
+    while t > 1 {
+        t -= 1
+        let all = true
+        for k in 0..t { if a[n - t + k].key != b[1 + k].key { all = false } }
+        // "approved by the ministry, یعنی the seal of the ministry" explains; it corrects only one thing by another of its kind
+        let explains = j == i + 1 && w[i] == "یعنی" && !alike(a[n - t - 1], b[0], 3)
+        if all && !explains && (paused || t > 1 || b[0].number) { return a[n - t - 1].from }
+    }
+    if alike(a[n - 1], b[0], if paused { 3 } else { 4 }) { a[n - 1].from } else { i }
+}
+
+/// `text` as its speaker means it.
+pub fn mend(text: str) -> str {
+    let all: Vec<str> = []
+    for w in text.split_whitespace() { all.push(w.clone()) }
+    let words = once(all)
+    let i: u64 = 1
+    while i < words.len() {
+        let w: Vec<str> = []
+        for x in words { w.push(bare(x)) }
+        let j = i
+        let clear = false
+        let parts: u64 = 0
+        while j < w.len() {
+            if counts(w, words, j) { break }
+            let c = denied(w, words, i, j)
+            if c == 0 { c = phrase(CLEAR, w, words, j) }
+            let n = if c > 0 { c } else { phrase(SOFT, w, words, j) }
+            if n == 0 { break }
+            if c > 0 || parts > 0 { clear = true }
+            parts += 1
+            j += n
+        }
+        // without a pause the words have to say it: "to hold on to"
+        let paused = j > i && (pauses(words[i - 1]) || pauses(words[j - 1]))
+        if !paused { clear = false }
+        // a lone "no" that nobody paused before belongs to the sentence, and "Tuesday, نه Wednesday." means "not"
+        let next = units(w, words, j, w.len())
+        // and "neither, nor" is said with two of them
+        let nor: u64 = 0
+        for x in words { if x == "نه" { nor += 1 } }
+        let lone = j == i + 1 && listed(" نه چیز no well البته ", w[i]) && (!pauses(words[i - 1]) || words[i] == "نه" && next.len() > 0 && (nor > 1 || !next[0].number || next.len() == 1 || closes(words[next[0].to - 1])))
+        let s = if j == i || j == w.len() || lone { i } else { taken(w, words, i, j, clear, paused) }
+        if s == i && clear && !lone && j + 1 < w.len() && listed(" its it hes shes theyre ", w[j]) {
+            s = taken(w, words, i, j + 1, clear, paused)
+            if s < i { j += 1 }
+        }
+        if s == i && paused && !lone && j < w.len() {
+            // an afterthought: "we sign on Monday, sorry, Tuesday."
+            let before = units(w, words, if i > 8 { i - 8 } else { 0 }, i)
+            let at: Option<u64> = .None
+            if next.len() == 1 || closes(words[next[0].to - 1]) { for k in 0..before.len() { if alike(before[k], next[0], 3) || denied(w, words, i, i) > 0 && w[j - 1] == before[k].key { at = .Some(k) } } }
+            if at is .Some(k) {
+                let kept: Vec<str> = []
+                for x in 0..before[k].from { kept.push(words[x].clone()) }
+                for x in j..next[0].to { kept.push(if x + 1 < next[0].to { words[x].clone() } else { plain_end(words[x]) }) }
+                for x in before[k].to..i { kept.push(words[x].clone()) }
+                for x in next[0].to..words.len() { kept.push(words[x].clone()) }
+                words = kept
+                continue
+            }
+        }
+        if s == i {
+            i = if j > i { j } else { i + 1 }
+            continue
+        }
+        let kept: Vec<str> = []
+        for k in 0..words.len() { if k < s || k >= j { kept.push(words[k].clone()) } }
+        words = kept
+        i = if s > 1 { s } else { 1 }
+    }
+    if words.len() == all.len() || words.len() == 0 { return text.clone() }
+    let out = std.text.join(once(words), " ")
+    if out.len() == 0 { return text.clone() }
+    // a sentence that began with a capital still does
+    let (was, now) = (text.trim().byte(0), out.byte(0))
+    if was >= 65 && was <= 90 && now >= 97 && now <= 122 { out = "${out[0..1].upper()}${out[1..out.len()]}" }
+    // the full stop stays when the last word goes
+    for e in [".", "؟", "?", "!"] { if text.trim().ends_with(e) && !closes(out) { out = "${plain_end(out)}$e" } }
+    out
+}
+
+test "what was said twice is kept once" {
+    assert mend("من من من من من من من فردا نمی‌آیم.") == "من فردا نمی‌آیم."
+    assert mend("I think, I think we we should wait") == "I think we should wait"
+    assert mend("خیلی خیلی مهمه") == "خیلی خیلی مهمه"
+    assert mend("صفر صفر هفت 5 5") == "صفر صفر هفت 5 5"
+    assert mend("اس استخ استخدام من منتظر شماست") == "استخدام من منتظر شماست"
+}
+
+test "what was taken back goes and nothing else" {
+    assert mend("جلسه سه‌شنبه، نه ببخشید، چهارشنبه ساعت ده است.") == "جلسه چهارشنبه ساعت ده است."
+    assert mend("فروش هفت درصد، پوزش می‌خواهم، نه درصد رشد داشته.") == "فروش نه درصد رشد داشته."
+    assert mend("The flight is on Tuesday, no sorry, on Wednesday.") == "The flight is on Wednesday."
+    assert mend("Can you can you share it?") == "Can you share it?"
+    assert mend("noon, not noon, -").len() > 0
+    assert mend("جلسه سه‌شنبه ساعت ده است، ببخشید، چهارشنبه۔").len() > 0
+    assert mend("We need forty thousand, no wait, fifty thousand dollars.") == "We need fifty thousand dollars."
+    assert mend("We sign the contract on Monday, sorry, Tuesday.") == "We sign the contract on Tuesday."
+    assert mend("I spoke with Daniel about it, not Daniel, Samuel.") == "I spoke with Samuel about it."
+    assert mend("The server is in Frankfurt, strike that, it's in Amsterdam.") == "The server is in Amsterdam."
+    assert mend("My number is five five, oh one two two.") == "My number is five five, oh one two two."
+    assert mend("مامان گفت نه، بابا گفت آره.") == "مامان گفت نه، بابا گفت آره."
+    assert mend("مورد تایید وزارت علوم، یعنی آرم وزارت علوم، داخلش درج میشه.") == "مورد تایید وزارت علوم، یعنی آرم وزارت علوم، داخلش درج میشه."
+    assert mend("رشد هفت درصد، یعنی نه درصد بود.") == "رشد نه درصد بود."
+    assert mend("بله، ساعت پنج، نه زودتر.") == "بله، ساعت پنج، نه زودتر."
+    assert mend("I was late, sorry, I missed the bus.") == "I was late, sorry, I missed the bus."
+}

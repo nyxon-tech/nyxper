@@ -1,0 +1,207 @@
+/// Reads TinyASR's `.tzf` model files (little-endian: settings, texts, tensors, vocabulary).
+namespace nyxper
+
+pub struct BadModel { what: str }
+
+@derive(Copy)
+priv enum Kind { Float, Int4, Int8 }
+
+pub struct Tensor {
+    kind: Kind
+    group: u64
+    half: bool
+    dims: Vec<u64>
+    data: u64
+    scales: u64
+}
+
+/// The table of contents of a model; the weights stay in the bytes it was read from.
+pub struct Tzf {
+    settings: Map<str, i64>
+    texts: Map<str, str>
+    tensors: Map<str, Tensor>
+    pub pieces: Vec<str>
+}
+
+pub fn cut<T: std.Copy>(move x: Option<T>) -> T fails { BadModel } {
+    match x {
+        .Some(v) => v
+        .None => fail BadModel { what: "the file ends early" }
+    }
+}
+
+priv fn text(mut r: std.bytes.Reader) -> str fails { BadModel } {
+    let n = cut(r.u16_le())?.to_u64()
+    match r.take(n) {
+        .Some(b) => std.text.from_utf8_lossy(b)
+        .None => fail BadModel { what: "the file ends early" }
+    }
+}
+
+priv fn align4(mut r: std.bytes.Reader) fails { BadModel } { cut(r.skip((4 - r.pos() % 4) % 4))? }
+
+pub fn Tzf.read(bytes: [u8]) -> Tzf fails { BadModel } {
+    if bytes.len() < 8 || bytes[0] != 'T' || bytes[1] != 'Z' || bytes[2] != 'F' || bytes[3] < '3' || bytes[3] > '7' {
+        fail BadModel { what: "not a TinyASR model" }
+    }
+    let r = std.bytes.Reader.new(bytes)
+    cut(r.skip(4))?
+    let settings: Map<str, i64> = Map.new()
+    for _ in 0..cut(r.u32_le())? {
+        let k = text(mut r)?
+        settings.insert(move k, cut(r.i32_le())?.to_i64())
+    }
+    let texts: Map<str, str> = Map.new()
+    for _ in 0..cut(r.u32_le())? {
+        let k = text(mut r)?
+        texts.insert(move k, text(mut r)?)
+    }
+    let tensors: Map<str, Tensor> = Map.new()
+    for _ in 0..cut(r.u32_le())? {
+        let name = text(mut r)?
+        let int = cut(r.u8())? != 0
+        let dims: Vec<u64> = []
+        let n: u64 = 1
+        for _ in 0..cut(r.u8())? {
+            let d = cut(r.u32_le())?.to_u64()
+            if d == 0 || d > 0x1000_0000 / n { fail BadModel { what: "a tensor is too large" } }
+            n = n * d
+            dims.push(d)
+        }
+        if dims.len() == 0 { dims.push(1) }
+        if !int {
+            align4(mut r)?
+            let at = r.pos()
+            cut(r.skip(n * 4))?
+            tensors.insert(move name, Tensor { kind: .Float, group: 0, half: false, dims, data: at, scales: 0 })
+            continue
+        }
+        let bits = cut(r.u8())?
+        let group = cut(r.u32_le())?.to_u64()
+        let half = cut(r.u8())? == 1
+        if (bits != 4 && bits != 8) || group == 0 { fail BadModel { what: "an unknown weight format" } }
+        let groups = (n / dims[0] + group - 1) / group
+        align4(mut r)?
+        let at = r.pos()
+        let codes = dims[0] * groups * group
+        cut(r.skip(if bits == 4 { codes / 2 } else { codes }))?
+        align4(mut r)?
+        let scales = r.pos()
+        cut(r.skip(dims[0] * groups * (if half { 2u64 } else { 4u64 })))?
+        let kind: Kind = if bits == 4 { .Int4 } else { .Int8 }
+        tensors.insert(move name, Tensor { kind, group, half, dims, data: at, scales })
+    }
+    let pieces: Vec<str> = []
+    for _ in 0..cut(r.u32_le())? { pieces.push(text(mut r)?) }
+    Tzf { settings, texts, tensors, pieces }
+}
+
+pub fn Tzf.setting(z: Tzf, name: str) -> u64 fails { BadModel } {
+    match z.settings.get_view_str(name) {
+        .Some(v) => if v >= 0 { v.to_u64() } else { fail BadModel { what: "bad setting $name" } }
+        .None => fail BadModel { what: "no setting $name" }
+    }
+}
+
+pub fn Tzf.knows(z: Tzf, name: str) -> bool { z.settings.get_view_str(name) is .Some(_) }
+
+pub fn Tzf.words(z: Tzf, name: str) -> str {
+    let out = ""
+    if z.texts.get_view_str(name) is .Some(s) { out = "$s" }
+    out
+}
+
+/// The probability in the text `name`, or `usual` where there is none.
+pub fn Tzf.chance(z: Tzf, name: str, usual: f32) -> f32 fails { BadModel } {
+    let s = z.words(name)
+    if s == "" { return usual }
+    let v = std.num.parse_f64(s) catch { _ => -1.0 }
+    if v >= 0.0 && v <= 1.0 { v.to_f32() } else { fail BadModel { what: "bad setting $name" } }
+}
+
+/// How many outputs the matrix `name.weight` has.
+pub fn Tzf.outputs(z: Tzf, name: str) -> u64 fails { BadModel } {
+    match z.tensors.get_view_str("$name.weight") {
+        .Some(t) => t.dims[0]
+        .None => fail BadModel { what: "no tensor $name" }
+    }
+}
+
+priv fn find(z: Tzf, name: str, count: u64) -> view Tensor fails { BadModel } {
+    match z.tensors.get_view_str(name) {
+        .Some(t) => {
+            let n: u64 = 1
+            for d in t.dims { n = n * d }
+            if n != count { fail BadModel { what: "$name has $n weights, not $count" } }
+            t
+        }
+        .None => fail BadModel { what: "no tensor $name" }
+    }
+}
+
+priv fn scale_at(b: [u8], t: Tensor, i: u64) -> f32 {
+    if t.half { std.f16.from_bits(std.bytes.load_u16_le(b, t.scales + i * 2)).to_f32() }
+    else { std.f32.from_bits(std.bytes.load_u32_le(b, t.scales + i * 4)) }
+}
+
+/// `count` weights as f32, whatever the file keeps them in.
+pub fn Tzf.floats(z: Tzf, b: [u8], name: str, count: u64) -> Vec<f32> fails { BadModel } {
+    let t = find(z, name, count)?
+    let out: Vec<f32> = Vec.with_capacity(count)
+    if t.kind is .Float {
+        for i in 0..count { out.push(std.f32.from_bits(std.bytes.load_u32_le(b, t.data + i * 4))) }
+        return out
+    }
+    let row = count / t.dims[0]
+    let groups = (row + t.group - 1) / t.group
+    for r in 0..t.dims[0] {
+        for c in 0..row {
+            let at = r * groups * t.group + c
+            let code: i32 = match t.kind {
+                .Int4 => ((b[t.data + at / 2] >> (at % 2 * 4).to_u8()) & 15).to_i32() - 8
+                _ => b[t.data + at].to_i8().to_i32()
+            }
+            out.push(code.to_f32() * scale_at(b, t, r * groups + c / t.group))
+        }
+    }
+    out
+}
+
+pub fn Tzf.number(z: Tzf, b: [u8], name: str) -> f32 fails { BadModel } {
+    let v = z.floats(b, name, 1)?[0]
+    if v.is_finite() { v } else { fail BadModel { what: "$name is not a number" } }
+}
+
+/// The int4 matrix `name.weight` with `name.bias`, `k` inputs wide.
+pub fn Tzf.q4(z: Tzf, b: [u8], name: str, n: u64, k: u64) -> Q4 fails { BadModel } {
+    let t = find(z, "$name.weight", n * k)?
+    if !(t.kind is .Int4) || t.group != GROUP || t.dims[0] != n || n % 8 != 0 {
+        fail BadModel { what: "$name is not an int4 matrix of $n by $k" }
+    }
+    let groups = n * ((k + GROUP - 1) / GROUP)
+    let scales: Vec<f32> = Vec.with_capacity(groups)
+    for i in 0..groups { scales.push(scale_at(b, t, i)) }
+    Q4.pack(n, k, b[t.data..t.data + groups * GROUP / 2], scales, z.floats(b, "$name.bias", n)?)
+}
+
+pub fn Tzf.has(z: Tzf, name: str, count: u64) -> bool {
+    match z.tensors.get_view_str(name) {
+        .Some(t) => {
+            let n: u64 = 1
+            for d in t.dims { n = n * d }
+            n == count
+        }
+        .None => false
+    }
+}
+
+/// The int8 matrix `name`, `k` inputs wide.
+pub fn Tzf.i8(z: Tzf, b: [u8], name: str, n: u64, k: u64, move bias: Vec<f32>) -> I8 fails { BadModel } {
+    let t = find(z, name, n * k)?
+    if !(t.kind is .Int8) || t.dims[0] != n || n % 8 != 0 || k % t.group != 0 || t.group % 4 != 0 || bias.len() != n {
+        fail BadModel { what: "$name is not an int8 matrix of $n by $k" }
+    }
+    let scales: Vec<f32> = Vec.with_capacity(n * k / t.group)
+    for i in 0..n * k / t.group { scales.push(scale_at(b, t, i)) }
+    I8.pack(n, k, t.group, b[t.data..t.data + n * k], scales, bias)
+}

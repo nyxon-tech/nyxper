@@ -1,0 +1,304 @@
+/// Text in one language to text in another: the small Marian models Firefox translates pages with (six
+/// attention layers to read, two or four recurrent ones to write), greedy, one sentence at a time.
+namespace nyxper
+
+const EYES: u64 = 8
+const INNER: u64 = 1536
+/// Longest sentence, in pieces.
+const PIECES: u64 = 256
+
+/// Layer normalisation; `least` keeps it from dividing by nothing.
+pub struct Norm { scale: Vec<f32>, bias: Vec<f32>, least: f32 }
+priv struct Look { q: I8, k: I8, v: I8, o: I8, norm: Norm }
+priv struct Feed { up: I8, down: I8, norm: Norm }
+priv struct Read { look: Look, feed: Feed }
+/// A recurrent layer: how much of its memory stays (`stay`), what is new (`new`); then a look at the source.
+priv struct Write { new: I8, stay: I8, norm: Norm, look: Look, feed: Feed }
+
+pub struct Translator {
+    /// The words, as the output layer holds them: `emb.row` gives one back.
+    emb: I8
+    /// The words of the language it reads, where they are not the same ones.
+    source: Vec<I8>
+    dim: u64
+    read: Vec<Read>
+    write: Vec<Write>
+    pieces: Vec<str>
+    scores: Vec<f32>
+    ids: Map<str, u32>
+    longest: u64
+    /// Score of a character no piece covers.
+    unknown: f32
+}
+
+priv fn norm(z: Marian, b: [u8], p: str, dim: u64) -> Norm fails { BadModel } {
+    Norm { scale: z.row(b, "${p}_ln_scale", dim)?, bias: z.row(b, "${p}_ln_bias", dim)?, least: 0.000000001 }
+}
+
+priv fn look(z: Marian, b: [u8], p: str, dim: u64) -> Look fails { BadModel } {
+    Look {
+        q: z.matrix(b, "${p}_Wq", dim, dim, z.row(b, "${p}_bq", dim)?)?
+        k: z.matrix(b, "${p}_Wk", dim, dim, z.row(b, "${p}_bk", dim)?)?
+        v: z.matrix(b, "${p}_Wv", dim, dim, z.row(b, "${p}_bv", dim)?)?
+        o: z.matrix(b, "${p}_Wo", dim, dim, z.row(b, "${p}_bo", dim)?)?
+        norm: norm(z, b, "${p}_Wo", dim)?
+    }
+}
+
+priv fn feed(z: Marian, b: [u8], p: str, dim: u64) -> Feed fails { BadModel } {
+    Feed {
+        up: z.matrix(b, "${p}_W1", INNER, dim, z.row(b, "${p}_b1", INNER)?)?
+        down: z.matrix(b, "${p}_W2", dim, INNER, z.row(b, "${p}_b2", dim)?)?
+        norm: norm(z, b, "${p}_ffn", dim)?
+    }
+}
+
+/// `b` is the model, `from` the vocabulary of the language it reads, `to` that of the one it writes; empty when they share one.
+pub fn Translator.read(b: [u8], from: [u8], to: [u8]) -> Translator fails { BadModel } {
+    let z = Marian.read(b)?
+    let (source, scores) = vocabulary(from)?
+    let split = z.knows("encoder_Wemb")
+    let pieces = if split && to.len() > 0 { vocabulary(to)?.0 } else { source.clone() }
+    let n = source.len()
+    let words = if split { "decoder_Wemb" } else { "Wemb" }
+    let (rows, dim) = z.shape(words)?
+    if rows != pieces.len() || dim % (8 * EYES) != 0 && dim % (4 * EYES) != 0 || !split && to.len() > 0 { fail BadModel { what: "the vocabulary is not this model's" } }
+    let read: Vec<Read> = []
+    while z.knows("encoder_l${read.len() + 1}_self_Wq") {
+        let l = read.len() + 1
+        read.push(Read { look: look(z, b, "encoder_l${l}_self", dim)?, feed: feed(z, b, "encoder_l${l}_ffn", dim)? })
+    }
+    let write: Vec<Write> = []
+    while z.knows("decoder_l${write.len() + 1}_rnn_W") {
+        let l = write.len() + 1
+        let p = "decoder_l${l}_rnn"
+        write.push(Write {
+            new: z.matrix(b, "${p}_W", dim, dim, Vec.filled(dim, 0.0))?
+            stay: z.matrix(b, "${p}_Wf", dim, dim, z.row(b, "${p}_bf", dim)?)?
+            norm: norm(z, b, "${p}_ffn", dim)?
+            look: look(z, b, "decoder_l${l}_context", dim)?
+            feed: feed(z, b, "decoder_l${l}_ffn", dim)?
+        })
+    }
+    if read.len() == 0 || write.len() == 0 { fail BadModel { what: "not a translation model this engine knows" } }
+    let ids: Map<str, u32> = Map.new()
+    let longest: u64 = 0
+    let least: f32 = 0.0
+    for i in 0..n {
+        ids.insert(source[i].clone(), i.to_u32())
+        if scores[i] > -100000.0 {
+            if source[i].len() > longest { longest = source[i].len() }
+            least = least.min(scores[i])
+        }
+    }
+    let own: Vec<I8> = if split { [z.matrix(b, "encoder_Wemb", n, dim, Vec.filled(n, 0.0))?] } else { [] }
+    Translator { emb: z.matrix(b, words, rows, dim, z.row(b, "decoder_ff_logit_out_b", rows)?)?, source: own, dim, read, write, pieces, scores, ids, longest, unknown: least - 10.0 }
+}
+
+/// The likeliest way to cut `text` into pieces of the vocabulary (SentencePiece's unigram search), and the end sign.
+/// ponytail: no Unicode normalisation; the recogniser writes clean text. Pasted text needs NFKC first.
+pub fn Translator.cut(m: Translator, text: str) -> Vec<u32> {
+    let s = ""
+    for w in text.replace("\u{200c}", " ").replace("\u{200e}", " ").replace("\u{200f}", " ").split_whitespace() { s = "$s▁$w" }
+    let n = s.len()
+    let best: Vec<f32> = Vec.filled(n + 1, -1.0e30)
+    let from: Vec<u64> = Vec.filled(n + 1, 0u64)
+    let with: Vec<u32> = Vec.filled(n + 1, 1u32)
+    best[0] = 0.0
+    for i in 0..n {
+        if !s.is_char_boundary(i) { continue }
+        let first = true
+        let to = i + 1
+        while to <= n && to - i <= m.longest {
+            if s.is_char_boundary(to) {
+                let (id, score) = match m.ids.get_view_str(s[i..to]) {
+                    .Some(id) => (id, m.scores[id.to_u64()])
+                    .None => (1u32, -1.0e9f32)
+                }
+                if score < -100000.0 {
+                    id = 1
+                    score = if first { m.unknown } else { -1.0e30 }
+                }
+                if best[i] + score > best[to] {
+                    best[to] = best[i] + score
+                    from[to] = i
+                    with[to] = id
+                }
+                first = false
+            }
+            to += 1
+        }
+    }
+    let back: Vec<u32> = [0u32]
+    let at = n
+    while at > 0 {
+        let i = from[at]
+        if with[at] != 1 { back.push(with[at]) } else {
+            // a character of its own: its bytes, last first
+            let j = at
+            while j > i {
+                j -= 1
+                let hex = "0123456789ABCDEF"
+                let c = s.byte(j).to_u64()
+                match m.ids.get_view_str("<0x${hex[c / 16..c / 16 + 1]}${hex[c % 16..c % 16 + 1]}>") {
+                    .Some(id) => back.push(id)
+                    .None => back.push(1)
+                }
+            }
+        }
+        at = i
+    }
+    back.reverse()
+    back
+}
+
+pub fn Norm.apply(n: Norm, mut x: [f32]) {
+    let dim = n.scale.len()
+    for r in 0..x.len() / dim {
+        let at = r * dim
+        let mean: f32 = 0.0
+        for c in at..at + dim { mean += x[c] }
+        mean = mean / dim.to_f32()
+        for c in at..at + dim { x[c] = x[c] - mean }
+        let inv = 1.0 / (power(x[at..at + dim]) + n.least).sqrt()
+        for c in 0..dim { x[at + c] = x[at + c] * inv * n.scale[c] + n.bias[c] }
+    }
+}
+
+/// `x = norm(x + y)`, row by row.
+priv fn settle(n: Norm, mut x: [f32], y: [f32]) requires x.len() == y.len() {
+    add(mut x, y)
+    n.apply(mut x)
+}
+
+pub fn times(m: I8, x: [f32]) -> Vec<f32> {
+    let t = x.len() / m.k
+    let y: Vec<f32> = Vec.filled(t * m.n, 0.0)
+    m.apply(x, t, mut y.view_of_mut())
+    y
+}
+
+/// Every row of `x` asks all the rows behind `keys` and `values`.
+priv fn ask(l: Look, mut x: [f32], keys: [f32], values: [f32]) {
+    let q = times(l.q, x)
+    let z: Vec<f32> = Vec.filled(x.len(), 0.0)
+    let dim = l.q.n
+    let own = dim / EYES
+    let n = keys.len() / dim
+    let w: Vec<f32> = Vec.filled(n, 0.0)
+    let less = 1.0 / own.to_f32().sqrt()
+    for i in 0..x.len() / dim {
+        for h in 0..EYES {
+            let at = i * dim + h * own
+            for j in 0..n { w[j] = near(q.view_of()[at..at + own], keys[j * dim + h * own..j * dim + h * own + own]) * less }
+            softmax(mut w.view_of_mut())
+            for j in 0..n { axpy(mut z.slice_mut(at, at + own), w[j], values[j * dim + h * own..j * dim + h * own + own]) }
+        }
+    }
+    settle(l.norm, mut x, times(l.o, z))
+}
+
+/// The dot product of two rows of one attention head, 32 or 48 long.
+@inline(always)
+priv fn near(a: [f32], b: [f32]) -> f32 requires a.len() == b.len() && a.len() % 8 == 0 {
+    let s = std.simd.f32x8.splat(0.0)
+    let i: u64 = 0
+    while i < a.len() {
+        s = mla(std.simd.f32x8.load_slice(a, i), std.simd.f32x8.load_slice(b, i), s)
+        i += 8
+    }
+    std.simd.f32x8.reduce_add(s)
+}
+
+priv fn think(f: Feed, mut x: [f32]) {
+    let h = times(f.up, x)
+    for i in 0..h.len() { h[i] = h[i].max(0.0) }
+    settle(f.norm, mut x, times(f.down, h))
+}
+
+/// Word `id` of the table `e` (none: the start) at place `at`, ready for the first layer.
+priv fn word(e: I8, id: Option<u32>, at: u64, mut x: [f32]) requires x.len() == e.k {
+    match id {
+        .Some(i) => e.row(i.to_u64(), mut x)
+        .None => std.slice.fill(mut x, 0.0)
+    }
+    let half = e.k / 2
+    let (big, step) = (e.k.to_f32().sqrt(), -9.2103404 / (half - 1).to_f32())
+    for c in 0..half {
+        let v = at.to_f32() * fast_exp(c.to_f32() * step)
+        x[c] = x[c] * big + v.sin()
+        x[half + c] = x[half + c] * big + v.cos()
+    }
+}
+
+/// A row for every piece, after `layers` layers of reading.
+priv fn Translator.understand(m: Translator, ids: [u32], layers: u64) -> Vec<f32> {
+    let x: Vec<f32> = Vec.filled(ids.len() * m.dim, 0.0)
+    for i in 0..ids.len() {
+        if m.source.len() > 0 { word(m.source[0], .Some(ids[i]), i, mut x.slice_mut(i * m.dim, i * m.dim + m.dim)) }
+        else { word(m.emb, .Some(ids[i]), i, mut x.slice_mut(i * m.dim, i * m.dim + m.dim)) }
+    }
+    for l in 0..layers {
+        let r = m.read[l].look
+        let (k, v) = (times(r.k, x), times(r.v, x))
+        ask(r, mut x.view_of_mut(), k, v)
+        think(m.read[l].feed, mut x.view_of_mut())
+    }
+    x
+}
+
+/// Translates one sentence.
+pub fn Translator.say(m: Translator, text: str) -> str {
+    let ids = m.cut(text)
+    if ids.len() < 2 { return "" }
+    if ids.len() > PIECES { ids.drop_front(ids.len() - PIECES) }
+    let x = m.understand(ids, m.read.len())
+    let keys: Vec<Vec<f32>> = []
+    let values: Vec<Vec<f32>> = []
+    let memory: Vec<Vec<f32>> = []
+    for w in m.write {
+        keys.push(times(w.look.k, x))
+        values.push(times(w.look.v, x))
+        memory.push(Vec.filled(m.dim, 0.0))
+    }
+    let out: Vec<u8> = []
+    let last: Option<u32> = .None
+    let y: Vec<f32> = Vec.filled(m.dim, 0.0)
+    let logits: Vec<f32> = Vec.filled(m.emb.n, 0.0)
+    for at in 0..2 * ids.len() + 10 {
+        word(m.emb, last, at, mut y.view_of_mut())
+        for l in 0..m.write.len() {
+            let new = times(m.write[l].new, y)
+            let stay = times(m.write[l].stay, y)
+            for c in 0..m.dim {
+                let s = sigmoid(stay[c])
+                memory[l][c] = s * memory[l][c] + (1.0 - s) * new[c]
+                new[c] = memory[l][c].max(0.0)
+            }
+            settle(m.write[l].norm, mut y.view_of_mut(), new)
+            ask(m.write[l].look, mut y.view_of_mut(), keys[l], values[l])
+            think(m.write[l].feed, mut y.view_of_mut())
+        }
+        m.emb.apply(y, 1, mut logits.view_of_mut())
+        logits[1] = -1.0e30
+        let id = argmax(logits, 0)
+        if id == 0 { break }
+        last = .Some(id.to_u32())
+        spell(m.pieces[id], mut out)
+    }
+    std.text.from_utf8_lossy(out).replace("▁", " ").trim().clone()
+}
+
+/// Adds the bytes of a piece; `<0x41>` stands for one byte.
+priv fn spell(p: str, mut out: Vec<u8>) {
+    if p.len() == 6 && p.starts_with("<0x") {
+        let c: u64 = 0
+        for i in 3..5 {
+            let d = p.byte(i).to_u64()
+            c = c * 16 + (if d >= 65 { d - 55 } else { d - 48 })
+        }
+        out.push(c.to_u8())
+        return
+    }
+    out.append_copy(std.bytes.of_str(p))
+}

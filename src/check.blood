@@ -1,0 +1,40 @@
+/// Compares this engine, number by number, with files the original engine wrote (`oracle dump`).
+namespace nyxper
+
+priv fn floats(b: [u8]) -> Vec<f32> {
+    Vec.from_fn(b.len() / 4) { i => std.f32.from_bits(std.bytes.load_u32_le(b, i * 4)) }
+}
+
+priv fn diff(a: [f32], b: [f32]) -> str {
+    let w: f32 = 0.0
+    let e: f64 = 0.0
+    let p: f64 = 0.0
+    for i in 0..(if a.len() < b.len() { a.len() } else { b.len() }) {
+        let d = a[i] - b[i]
+        w = w.max(d.abs())
+        e += (d * d).to_f64()
+        p += (b[i] * b[i]).to_f64()
+    }
+    "${a.len()} against ${b.len()} numbers, largest difference $w, relative ${(e / p).sqrt()}"
+}
+
+/// The features and the encoder rows of `x` against `REF.feats` and `REF.enc`.
+pub fn check_against(m: Model, x: [f32], refs: str) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let s = Stream.new(m, 0)
+    s.audio.append_copy(x.to_vec())
+    listen(m, mut s, frames_total(x.len()))
+    std.sys.Stdio.write_out("features: ${diff(s.front.feats, floats(std.sys.Fs.read("$refs.feats")?))}\n")?
+    m.front.step(mut s.front, mut s.rows)
+    m.front.finish(mut s.front, mut s.rows)
+    while s.rows.len() % (4 * D0) != 0 { s.rows.push(s.rows[s.rows.len() - D0]) }
+    let r = floats(std.sys.Fs.read("$refs.enc")?)
+    let at: u64 = 0
+    while at < s.rows.len() {
+        let to = if at + m.chunk * D0 < s.rows.len() { at + m.chunk * D0 } else { s.rows.len() }
+        m.enc.step(mut s.enc, mut s.rows.slice_mut(at, to), (to - at) / D0, true)
+        let end = if to < r.len() { to } else { r.len() }
+        std.sys.Stdio.write_out("chunk ${at / (m.chunk * D0)}: ${diff(s.rows.view_of()[at..end], r.view_of()[at..end])}\n")?
+        at = to
+    }
+    std.sys.Stdio.write_out("encoder: ${diff(s.rows, r)}\n")?
+}

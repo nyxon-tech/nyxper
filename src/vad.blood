@@ -1,0 +1,102 @@
+/// Silero VAD: how likely the next 32 ms are speech.
+namespace nyxper
+
+pub const VAD_STEP: u64 = 512
+const H: u64 = 128
+
+struct Tap { w: F32, cin: u64, stride: u64 }
+
+pub struct Vad {
+    basis: F32
+    layers: Vec<Tap>
+    ih: F32
+    hh: F32
+    out: Vec<f32>
+    out_bias: f32
+}
+
+pub struct VadState { h: Vec<f32>, c: Vec<f32>, past: Vec<f32> }
+
+pub fn VadState.new() -> VadState { VadState { h: Vec.filled(H, 0.0), c: Vec.filled(H, 0.0), past: Vec.filled(64, 0.0) } }
+
+/// `count` weights of the detector's 16 kHz half.
+priv fn silero(z: Map<str, (u64, u64)>, b: [u8], name: str, count: u64) -> Vec<f32> fails { BadModel } {
+    match z.get_view_str("16k/$name") {
+        .Some(at) => if at.1 == count * 4 { floats_at(b, at.0, count)? } else { fail BadModel { what: "Silero VAD v6 expected" } }
+        .None => fail BadModel { what: "Silero VAD v6 expected" }
+    }
+}
+
+/// `b` is `silero_vad.onnx`.
+pub fn Vad.read(b: [u8]) -> Vad fails { BadModel } {
+    let z = onnx(b)?
+    let layers: Vec<Tap> = []
+    let shape: [(u64, u64, u64); 4] = [(129, 128, 1), (128, 64, 2), (64, 64, 2), (64, 128, 1)]
+    for i in 0..4 {
+        let (cin, cout, stride) = shape[i]
+        let w = silero(z, b, "encoder.$i.reparam_conv.weight", cout * cin * 3)?
+        // rows of (tap, channel): a frame after a frame
+        let rows: Vec<f32> = Vec.filled(cout * cin * 3, 0.0)
+        for o in 0..cout {
+            for c in 0..cin {
+                for k in 0..3 { rows[(o * 3 + k) * cin + c] = w[(o * cin + c) * 3 + k] }
+            }
+        }
+        layers.push(Tap { w: F32.pack(cout, cin * 3, rows, silero(z, b, "encoder.$i.reparam_conv.bias", cout)?), cin, stride })
+    }
+    let bias = silero(z, b, "decoder.rnn.bias_ih", 4 * H)?
+    add(mut bias.view_of_mut(), silero(z, b, "decoder.rnn.bias_hh", 4 * H)?)
+    Vad {
+        basis: F32.pack(258, 256, silero(z, b, "stft.forward_basis_buffer", 258 * 256)?, Vec.filled(258, 0.0))
+        layers
+        ih: F32.pack(4 * H, H, silero(z, b, "decoder.rnn.weight_ih", 4 * H * H)?, bias)
+        hh: F32.pack(4 * H, H, silero(z, b, "decoder.rnn.weight_hh", 4 * H * H)?, Vec.filled(4 * H, 0.0))
+        out: silero(z, b, "decoder.decoder.2.weight", H)?
+        out_bias: silero(z, b, "decoder.decoder.2.bias", 1)?[0]
+    }
+}
+
+/// The probability for the next 512 samples.
+pub fn Vad.step(m: Vad, mut s: VadState, x: [f32]) -> f32 requires x.len() == 512 {
+    let a = s.past.clone()
+    a.append_copy(x.to_vec())
+    for i in 0..64 { a.push(a[574 - i]) }
+    s.past = x[448..512].to_vec()
+    let frames: Vec<f32> = []
+    for i in 0..4 { frames.append_copy(a.view_of()[i * 128..i * 128 + 256].to_vec()) }
+    let spec: Vec<f32> = Vec.filled(4 * 258, 0.0)
+    m.basis.apply(frames, 4, mut spec.view_of_mut())
+    let h: Vec<f32> = []
+    for i in 0..4 {
+        for k in 0..129 {
+            let (re, im) = (spec[i * 258 + k], spec[i * 258 + 129 + k])
+            h.push((re * re + im * im).sqrt())
+        }
+    }
+    let t: u64 = 4
+    for l in m.layers {
+        // one frame of silence on either side
+        let pad: Vec<f32> = Vec.filled(l.cin, 0.0)
+        pad.append_copy(h)
+        for _ in 0..l.cin { pad.push(0.0) }
+        let to = (t - 1) / l.stride + 1
+        let col: Vec<f32> = []
+        for i in 0..to { col.append_copy(pad.view_of()[i * l.stride * l.cin..(i * l.stride + 3) * l.cin].to_vec()) }
+        h = Vec.filled(to * l.w.n, 0.0)
+        l.w.apply(col, to, mut h.view_of_mut())
+        for i in 0..h.len() { h[i] = h[i].max(0.0) }
+        t = to
+    }
+    let g: Vec<f32> = Vec.filled(4 * H, 0.0)
+    let r: Vec<f32> = Vec.filled(4 * H, 0.0)
+    m.ih.apply(h, 1, mut g.view_of_mut())
+    m.hh.apply(s.h, 1, mut r.view_of_mut())
+    add(mut g.view_of_mut(), r)
+    let z = m.out_bias
+    for j in 0..H {
+        s.c[j] = sigmoid(g[H + j]) * s.c[j] + sigmoid(g[j]) * squash(g[2 * H + j])
+        s.h[j] = sigmoid(g[3 * H + j]) * squash(s.c[j])
+        z += s.h[j].max(0.0) * m.out[j]
+    }
+    sigmoid(z)
+}

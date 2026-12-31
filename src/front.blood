@@ -1,0 +1,183 @@
+/// The encoder's front end: three convolutions and a ConvNeXt block, 100 feature frames a second in, 50 rows
+/// of 256 out (a Zipformer fills only the first 192). Every layer keeps only the input rows its next output still needs, so rows come out as soon
+/// as they can and nothing is computed twice.
+namespace nyxper
+
+const WIDE: u64 = 19
+const DEEP: u64 = 128
+
+pub struct Front {
+    c0: F32
+    c1: F32
+    c2: F32
+    taps: Vec<f32>
+    taps_bias: Vec<f32>
+    up: F32
+    down: F32
+    out: F32
+    /// Channels a row really has.
+    dim: u64
+    /// One row for each language.
+    lang: Vec<f32>
+    /// Only a Zipformer has it.
+    norm: Option<BiasNorm>
+}
+
+pub struct FrontState {
+    feats: Vec<f32>
+    a: Vec<f32>
+    b: Vec<f32>
+    c: Vec<f32>
+    col: Vec<f32>
+    y: Vec<f32>
+    h: Vec<f32>
+    z: Vec<f32>
+    pub lang: u64
+}
+
+pub fn FrontState.new(lang: u64) -> FrontState {
+    FrontState { lang, feats: [], a: [], b: [], c: Vec.filled(3 * WIDE * DEEP, 0.0), col: [], y: [], h: [], z: [] }
+}
+
+pub fn FrontState.reset(mut s: FrontState) {
+    s.feats.clear()
+    s.a.clear()
+    s.b.clear()
+    s.c.clear()
+    fit(mut s.c, 3 * WIDE * DEEP, 0.0)
+}
+
+/// A 3x3 convolution as a matrix over (time, frequency, channel) patches.
+priv fn conv3(z: Tzf, b: [u8], name: str, n: u64, cin: u64) -> F32 fails { BadModel } {
+    let w = z.floats(b, "$name.weight", n * cin * 9)?
+    let rows: Vec<f32> = Vec.filled(n * cin * 9, 0.0)
+    for o in 0..n {
+        for c in 0..cin {
+            for p in 0..9 { rows[o * cin * 9 + p * cin + c] = w[(o * cin + c) * 9 + p] }
+        }
+    }
+    F32.pack(n, cin * 9, rows, z.floats(b, "$name.bias", n)?)
+}
+
+priv fn dense(z: Tzf, b: [u8], name: str, n: u64, k: u64) -> F32 fails { BadModel } {
+    F32.pack(n, k, z.floats(b, "$name.weight", n * k)?, z.floats(b, "$name.bias", n)?)
+}
+
+pub fn Front.load(z: Tzf, b: [u8]) -> Front fails { BadModel } {
+    let e = "encoder_embed"
+    let w = z.floats(b, "$e.convnext.depthwise_conv.weight", DEEP * 49)?
+    let taps: Vec<f32> = Vec.filled(DEEP * 49, 0.0)
+    for c in 0..DEEP {
+        for p in 0..49 { taps[p * DEEP + c] = w[c * 49 + p] }
+    }
+    let k = WIDE * DEEP
+    let zip = !z.knows("arch")
+    let dim = z.setting("encoder_dim.0")?
+    if dim > D0 || dim % 8 != 0 { fail BadModel { what: "not a front end this engine knows" } }
+    let o = z.floats(b, "$e.out.weight", dim * k)?
+    let rows: Vec<f32> = Vec.filled(dim * k, 0.0)
+    for r in 0..dim {
+        for f in 0..WIDE {
+            for c in 0..DEEP { rows[r * k + f * DEEP + c] = o[r * k + c * WIDE + f] }
+        }
+    }
+    // 8, 32 channels in the first two convolutions of a Zipformer, 16 and 64 in the others
+    let (one, two) = if zip { (8u64, 32u64) } else { (16u64, 64u64) }
+    let (second, third) = if zip { ("4", "7") } else { ("3", "5") }
+    let langs = z.outputs("lang_embed")?
+    if langs < z.setting("n_langs")? { fail BadModel { what: "a language without its weights" } }
+    let norm: Option<BiasNorm> = if zip { .Some(BiasNorm.load(z, b, "$e.out_norm", dim)?) } else { .None }
+    Front {
+        c0: conv3(z, b, "$e.conv.0", one, 1)?
+        c1: conv3(z, b, "$e.conv.$second", two, one)?
+        c2: conv3(z, b, "$e.conv.$third", DEEP, two)?
+        taps
+        taps_bias: z.floats(b, "$e.convnext.depthwise_conv.bias", DEEP)?
+        up: dense(z, b, "$e.convnext.pointwise_conv1", 384, DEEP)?
+        down: dense(z, b, "$e.convnext.pointwise_conv2", DEEP, 384)?
+        out: F32.pack(dim, k, rows, z.floats(b, "$e.out.bias", dim)?)
+        dim
+        lang: z.floats(b, "lang_embed.weight", langs * dim)?
+        norm
+    }
+}
+
+/// Runs a convolution over as many rows of `x` (`wide` by `m.k / 9`) as it can, appends the results to `out`
+/// and drops the rows no later output reads.
+priv fn slide(m: F32, mut x: Vec<f32>, wide: u64, pad: u64, across: u64, along: u64, zip: bool, mut col: Vec<f32>, mut out: Vec<f32>) {
+    let cin = m.k / 9
+    let have = x.len() / (wide * cin)
+    if have < 3 { return }
+    let t = (have - 3) / along + 1
+    let f = (wide + 2 * pad - 3) / across + 1
+    fit(mut col, t * f * m.k, 0.0)
+    for i in 0..t {
+        for j in 0..f {
+            for p in 0..9 {
+                let (row, at) = (i * along + p / 3, j * across + p % 3)
+                let to = ((i * f + j) * 9 + p) * cin
+                if at < pad || at - pad >= wide {
+                    for c in 0..cin { col[to + c] = 0.0 }
+                } else {
+                    let from = (row * wide + at - pad) * cin
+                    for c in 0..cin { col[to + c] = x[from + c] }
+                }
+            }
+        }
+    }
+    let start = out.len()
+    fit(mut out, start + t * f * m.n, 0.0)
+    m.apply(col, t * f, mut out.slice_mut(start, start + t * f * m.n))
+    if zip { swoosh(mut out.slice_mut(start, start + t * f * m.n), 1.0, 0.3132617) } else { swash(mut out.slice_mut(start, start + t * f * m.n)) }
+    x.drop_front(t * along * wide * cin)
+}
+
+/// Appends to `rows` what the feature frames in `s.feats` make possible.
+pub fn Front.step(m: Front, mut s: FrontState, mut rows: Vec<f32>) {
+    let zip = m.norm is .Some(_)
+    slide(m.c0, mut s.feats, 80, 1, 1, 1, zip, mut s.col, mut s.a)
+    slide(m.c1, mut s.a, 80, 0, 2, 2, zip, mut s.col, mut s.b)
+    slide(m.c2, mut s.b, 39, 0, 2, 1, zip, mut s.col, mut s.c)
+    let row = WIDE * DEEP
+    let have = s.c.len() / row
+    if have < 7 { return }
+    let t = have - 6
+    fit(mut s.y, t * row, 0.0)
+    for i in 0..t {
+        for f in 0..WIDE {
+            let at = i * row + f * DEEP
+            std.slice.copy_from(mut s.y.slice_mut(at, at + DEEP), m.taps_bias)
+            for p in 0..49 {
+                let (dt, g) = (p / 7, f + p % 7)
+                if g >= 3 && g < WIDE + 3 {
+                    let from = (i + dt) * row + (g - 3) * DEEP
+                    mul_add(mut s.y.slice_mut(at, at + DEEP), m.taps.view_of()[p * DEEP..(p + 1) * DEEP], s.c.view_of()[from..from + DEEP])
+                }
+            }
+        }
+    }
+    fit(mut s.h, t * WIDE * 384, 0.0)
+    m.up.apply(s.y, t * WIDE, mut s.h.view_of_mut())
+    if zip { swoosh(mut s.h.view_of_mut(), 4.0, 0.035) } else { swash(mut s.h.view_of_mut()) }
+    fit(mut s.z, t * row, 0.0)
+    m.down.apply(s.h, t * WIDE, mut s.z.view_of_mut())
+    add(mut s.z.view_of_mut(), s.c.view_of()[3 * row..(3 + t) * row])
+    fit(mut s.h, t * m.dim, 0.0)
+    m.out.apply(s.z, t, mut s.h.view_of_mut())
+    match m.norm {
+        .Some(n) => n.apply(mut s.h.view_of_mut())
+        .None => for i in 0..t * m.dim { s.h[i] = s.h[i] * 0.15 }
+    }
+    let start = rows.len()
+    fit(mut rows, start + t * D0, 0.0)
+    for i in 0..t {
+        for c in 0..m.dim { rows[start + i * D0 + c] = s.h[i * m.dim + c] + m.lang[s.lang * m.dim + c] }
+    }
+    s.c.drop_front(t * row)
+}
+
+/// The last rows of a finished recording: the block's look-ahead runs past the end, over zeros.
+pub fn Front.finish(m: Front, mut s: FrontState, mut rows: Vec<f32>) {
+    fit(mut s.c, s.c.len() + 3 * WIDE * DEEP, 0.0)
+    m.step(mut s, mut rows)
+}

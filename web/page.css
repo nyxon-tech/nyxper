@@ -1,0 +1,150 @@
+/* the site's own typeface; where its file is missing the next one serves */
+@font-face { font-family: Nyxon; src: url(nyxon.woff2) format("woff2"); font-weight: 100 900; font-display: swap }
+@font-face { font-family: Vazirmatn; src: url(vazirmatn.woff2) format("woff2"); font-weight: 100 900; font-display: swap; unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+200C-200D, U+FB50-FDFF, U+FE70-FEFF }
+
+:root {
+  color-scheme: dark;
+  --ground: #01040c; --lift: #0b1019; --line: #ffffff1f;
+  --ink: #eceef1; --soft: #a3a9b4; --faint: #757c89; --red: #e4564d;
+  --out: cubic-bezier(0.23, 1, 0.32, 1);
+  --edge: clamp(1.25rem, 5vw, 5rem);
+}
+* { box-sizing: border-box; margin: 0 }
+html { background: var(--ground); -webkit-text-size-adjust: 100%; scrollbar-color: #2a303c var(--ground) }
+body { color: var(--ink); font: 400 1.0625rem/1.55 Nyxon, Vazirmatn, system-ui, sans-serif; -webkit-font-smoothing: antialiased; overflow-wrap: break-word }
+a { color: inherit; text-decoration-color: #ffffff4d; text-underline-offset: .25em; transition: text-decoration-color 160ms ease }
+@media (hover: hover) { a:hover { text-decoration-color: currentColor } }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 4px; border-radius: 4px }
+h1, h2, .huge { font-weight: 350; text-wrap: balance; letter-spacing: -.03em }
+h2 { font-size: clamp(1.75rem, 3.2vw, 2.75rem); line-height: 1.15; max-inline-size: 18em }
+:lang(fa), :lang(ar), :lang(ur), :lang(ckb), :lang(he) { letter-spacing: 0 }
+.aside { max-inline-size: 34em; color: var(--soft); text-wrap: pretty }
+
+button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent }
+.i { flex: none; inline-size: 1.2em; block-size: 1.2em; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round }
+.go { display: inline-flex; align-items: center; gap: .6rem; min-block-size: 3.25rem; padding-inline: 1.75rem; border: 0; border-radius: 1.625rem; background: var(--ink); color: var(--ground); font-weight: 500; text-decoration: none; transition: transform 160ms var(--out), background-color 160ms ease }
+.go:active { transform: scale(.97) }
+@media (hover: hover) { .go:hover { background: #fff } }
+
+.top { position: absolute; inset: 0 0 auto; z-index: 2; display: flex; align-items: center; gap: 2rem; padding: 1.5rem var(--edge) }
+.top b { display: flex; align-items: center; gap: .6rem; margin-inline-end: auto; font-size: 1.25rem; font-weight: 500; letter-spacing: -.02em }
+.top b svg { inline-size: 1.6rem; block-size: 1.6rem }
+.top img { inline-size: auto; block-size: .95rem; opacity: .8; transition: opacity 160ms ease }
+@media (hover: hover) { .top a:hover img { opacity: 1 } }
+.top a { display: inline-flex; align-items: center; gap: .5rem; padding-block: .5rem; text-decoration: none; color: var(--soft); transition: color 160ms ease }
+@media (hover: hover) { .top a:hover { color: var(--ink) } }
+
+/* ---- the breath, and what it says */
+.hero { position: relative; display: grid; grid-template-rows: 1fr auto; min-block-size: max(100svh, 42rem); padding-inline: var(--edge); overflow: clip }
+.hero picture { position: absolute; inset: 0; transition: opacity 600ms var(--out) }
+.hero img { inline-size: 100%; block-size: 100%; object-fit: cover; object-position: 100% 50% }
+/* the photograph ends where the page begins */
+.hero picture::after { content: ""; position: absolute; inset: 60% 0 0; background: linear-gradient(transparent, var(--ground)) }
+.say { position: relative; align-self: center; max-inline-size: 46rem; padding-block: 7rem 2rem }
+h1 { font-size: clamp(2.625rem, 5.4vw, 5rem); line-height: 1.04; letter-spacing: -.04em }
+h1 span { display: block }
+.say > p { max-inline-size: 31rem; margin-block: 1.75rem 2.25rem; color: #b9bec7; text-wrap: pretty }
+.say > .samples { display: flex; flex-wrap: wrap; align-items: center; gap: 0 1.1rem; max-inline-size: none; margin-block: 1.25rem 0; color: var(--soft) }
+.samples button { display: inline-flex; align-items: center; gap: .4rem; min-block-size: 2.75rem; padding: 0; border: 0; background: none; color: var(--ink) }
+.samples .i { inline-size: .8em; block-size: .8em; fill: currentColor; transition: transform 200ms var(--out) }
+.samples button:active .i { transform: scale(.85) }
+@media (hover: hover) { .samples button:hover .i { transform: translateX(2px) } }
+#state { margin-block: 1rem 0; color: var(--ink) }
+.subs { position: relative; min-block-size: 7.5rem; padding-block-end: 2.5rem; text-align: center; font-size: clamp(1.125rem, 1.7vw, 1.5rem); line-height: 1.45 }
+.subs p { max-inline-size: 44em; margin-inline: auto; text-wrap: balance; transition: opacity 240ms ease }
+.subs p + p { color: var(--soft) }
+.subs.out p { opacity: 0 }
+
+/* ---- while it listens there is nothing else */
+.room { display: none }
+.live .say, .live .subs, .live .more, .live .foot, .live .top a:first-of-type { display: none }
+.live .hero { position: fixed; inset: 0; min-block-size: 0 }
+.live .hero picture { opacity: .28 }
+.live .room { position: relative; display: grid; grid-template-rows: 1fr auto; min-block-size: 100dvh; padding: 6rem var(--edge) 0 }
+.lines { align-self: end; inline-size: 100%; max-inline-size: 60rem; padding: 0; list-style: none }
+.lines li { padding-block: .9rem; transition: opacity 240ms ease; @starting-style { opacity: 0 } }
+.lines p { font-size: clamp(1.1875rem, 1.8vw, 1.5rem); line-height: 1.5; text-align: start; unicode-bidi: plaintext }
+.lines p + p { color: var(--soft) }
+.lines .waits { color: var(--soft) }
+.lines :lang(fa), .lines :lang(ar), .lines :lang(ur), .lines :lang(ckb), .now:lang(fa), .now:lang(ar), .now:lang(ur), .now:lang(ckb) { line-height: 1.7 }
+del { text-decoration: none; color: var(--faint); background: linear-gradient(var(--red), var(--red)) 0 58% / 100% 2px no-repeat }
+.lines del { display: inline-block; overflow: clip; white-space: pre; vertical-align: bottom }
+body:not(.all) .lines del.gone { display: none }
+.lines .clear { text-decoration: underline 2px transparent; text-underline-offset: .3em; animation: clear 4s ease }
+@keyframes clear { 0%, 60% { text-decoration-color: var(--ink) } }
+.speak { position: sticky; inset-block-end: 0; margin-inline: calc(-1 * var(--edge)); padding: 3rem var(--edge) max(1.5rem, env(safe-area-inset-bottom)); background: linear-gradient(transparent, var(--ground) 55%) }
+.now, .soon { inline-size: 100%; max-inline-size: 60rem; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; unicode-bidi: plaintext }
+.now { min-block-size: 1lh; max-block-size: 3lh; font-size: clamp(1.75rem, 4.2vw, 3.5rem); line-height: 1.2; font-weight: 350; letter-spacing: -.03em }
+.now.idle { color: var(--soft); font-size: clamp(1.375rem, 2.4vw, 2rem) }
+.now span span { transition: opacity 160ms var(--out); @starting-style { opacity: 0 } }
+.soon { margin-block-start: .75rem; min-block-size: 1lh; max-block-size: 2lh; font-size: clamp(1.125rem, 1.8vw, 1.5rem); line-height: 1.45; color: var(--soft) }
+.bar { block-size: 2px; margin-block: 1.25rem 1rem; background: var(--line); overflow: hidden }
+.bar i { display: block; block-size: 100%; background: var(--ink); transform: scaleX(0); transform-origin: left; transition: transform 200ms linear }
+.trouble { color: var(--red) }
+.trouble:not(:empty) { margin-block-end: 1rem }
+.tray { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.5rem }
+.level { inline-size: 1.75rem; block-size: 1.25rem; display: flex; align-items: center; justify-content: space-between }
+.level i { inline-size: 3px; block-size: 100%; border-radius: 2px; background: var(--ink); transform: scaleY(.15) }
+#stop .i:has([href="#square"]) { fill: currentColor; inline-size: .9em; block-size: .9em }
+.pick, .check { display: inline-flex; align-items: center; gap: .5rem; min-block-size: 3rem; color: var(--soft); white-space: nowrap }
+select { min-block-size: 3rem; max-inline-size: 11rem; padding: 0 1.25rem 0 0; border: 0; appearance: none; color: var(--ink); font: inherit; text-overflow: ellipsis; cursor: pointer; background: linear-gradient(45deg, transparent 50%, var(--soft) 50%) calc(100% - 9px) 55% / 5px 5px no-repeat, linear-gradient(-45deg, transparent 50%, var(--soft) 50%) calc(100% - 4px) 55% / 5px 5px no-repeat }
+option { background: var(--lift) }
+.check { cursor: pointer }
+.check input { inline-size: 1.1rem; block-size: 1.1rem; accent-color: var(--ink) }
+.cost { margin-inline-start: auto; color: var(--faint); font-variant-numeric: tabular-nums }
+
+/* ---- the rest of the page: one thing at a time */
+.more { padding-inline: var(--edge) }
+.more > .second { padding-block-start: 0 }
+.more > section { padding-block: clamp(4rem, 9vw, 8rem) }
+.huge { font-size: clamp(2.25rem, 6.4vw, 6rem); line-height: 1.12; letter-spacing: -.045em }
+.huge + .huge { margin-block-start: .35em; line-height: 1.5; font-size: clamp(2rem, 5.4vw, 5rem); letter-spacing: 0 }
+.huge + .aside { margin-block-start: 3rem }
+.slip .aside + .aside { margin-block-start: 1.25rem }
+.huge del { display: inline-block; white-space: nowrap; background-size: 100% .045em; background-position: 0 60% }
+.strip { display: block; inline-size: 100%; block-size: clamp(6rem, 14vw, 11rem); margin-block: 3rem 2rem }
+.strip path { fill: none; stroke: #565e6c; stroke-width: 3 }
+.strip rect { fill: var(--ink) }
+.again { display: inline-flex; align-items: center; gap: .5rem; min-block-size: 3rem; margin-block-start: 1rem; padding: 0; border: 0; background: none }
+.again .i { transition: transform 400ms var(--out) }
+.again:active .i { transform: rotate(-90deg) }
+.needs { display: flex; flex-wrap: wrap; gap: .75rem 3rem; margin-block-start: 2rem; padding: 0; list-style: none }
+.needs li { display: flex; align-items: center; gap: .65rem }
+.needs .i, .tongues .aside .i { color: var(--soft) }
+
+/* the page opens its eyes once */
+.tongues { margin-inline: calc(-1 * var(--edge)); padding-inline: var(--edge); background: var(--ink); color: var(--ground) }
+.tongues .aside { display: flex; align-items: baseline; gap: .65rem; color: #4b525f }
+.tongues .aside .i { color: inherit; translate: 0 .2em }
+.tongues ul { display: flex; flex-wrap: wrap; gap: .35rem 1.3em; margin-block: 2.5rem; padding: 0; list-style: none; font-size: clamp(1.25rem, 2.5vw, 2.125rem); line-height: 1.5 }
+.build { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 3rem clamp(2rem, 6vw, 6rem); align-items: center }
+.build .aside { margin-block-start: 1.25rem }
+.build .go { margin-block-start: 2rem }
+.code { position: relative }
+.code button { position: absolute; inset: .75rem .75rem auto auto; display: grid; place-items: center; inline-size: 2.75rem; block-size: 2.75rem; border: 0; border-radius: .5rem; background: var(--lift); color: var(--soft); transition: color 160ms ease, transform 160ms var(--out) }
+.code button:active { transform: scale(.94) }
+@media (hover: hover) { .code button:hover { color: var(--ink) } }
+.code .i { grid-area: 1 / 1; transition: opacity 160ms ease, scale 200ms var(--out) }
+.code button:not(.done) .i + .i, .code .done .i:first-child { opacity: 0; scale: .6 }
+pre { overflow-x: auto; padding: 2rem; border-radius: 1rem; background: var(--lift); font: 400 .9375rem/1.75 ui-monospace, "Cascadia Code", Menlo, Consolas, monospace; color: #cfd3da }
+.foot { display: flex; flex-wrap: wrap; gap: 1rem 4rem; padding: 2.5rem var(--edge) 3.5rem; color: var(--faint); font-size: .9375rem }
+.foot a { display: inline-flex; align-items: center; gap: .75rem; align-self: start; color: var(--soft); text-decoration: none }
+.foot img { inline-size: auto; block-size: 1.375rem }
+.foot p { flex: 1 1 24rem; max-inline-size: 54rem }
+
+@media (max-width: 48rem) {
+  .hero { min-block-size: max(100svh, 46rem) }
+  .hero img { object-position: 100% 0 }
+  .hero picture { inset: 0 0 auto; aspect-ratio: 2 / 3 }
+  .say { align-self: end; padding-block: 15rem 1.5rem }
+  .say > p { margin-block: 1.25rem 1.75rem }
+  .build { grid-template-columns: minmax(0, 1fr) }
+  .huge del { white-space: normal; display: inline }
+  .cost { inline-size: 100%; margin: 0 }
+  .tray { gap: .25rem 1.25rem }
+  .pick span { position: absolute; clip-path: inset(50%); inline-size: 1px }
+  .pick select { max-inline-size: 8.5rem }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: 1ms !important } }
+.huge del[hidden] { display: none }
+@media (max-width: 48rem) { pre { padding: 3.75rem 1.5rem 1.5rem } }

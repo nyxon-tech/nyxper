@@ -1,0 +1,27 @@
+Nyxper
+Copyright 2026-2027 NYXON (https://nyxon.tech)
+
+The engine re-implements, in Blood, the inference of:
+  TinyASR and tinylid, Apache-2.0, https://github.com/dkaraush/tinyasr
+  Silero VAD, MIT, https://github.com/snakers4/silero-vad
+  Marian (SSRU decoder, intgemm models), MIT, https://github.com/browsermt/marian-dev
+
+Models it runs, which are not part of this repository:
+  TinyASR's speech packs and tinylid, https://huggingface.co/TelegramMessenger/TinyASR
+    trained mainly on YODAS v3 (CC BY 3.0), as its authors say
+  Silero VAD, MIT
+  Firefox's translation models, MPL-2.0, by Mozilla and the Bergamot project
+    source and training: https://github.com/mozilla/translations
+    nyxper.nyxon.tech/words/ has unchanged copies of them, cut into parts of 24 MiB (tools/words.py)
+
+In this repository:
+  src/known.blood is a word list counted in Tatoeba (CC BY 2.0 FR, https://tatoeba.org) and
+    MASSIVE (CC BY 4.0, https://github.com/alexa/massive)
+  data/test.tsv, web/sample-*.mp3 and the waveform on the page are from FLEURS
+    (CC BY 4.0, https://huggingface.co/datasets/google/fleurs)
+  web/vazirmatn.woff2 is Vazirmatn (SIL OFL 1.1, web/vazirmatn-OFL.txt, https://github.com/rastikerdar/vazirmatn)
+  the text in web/replay.json, and what docs/live.webp shows, are from FLEURS too
+  the icons in web/index.html are from Lucide (ISC, https://lucide.dev), the GitHub mark from Octicons
+    (MIT, https://github.com/primer/octicons); the mark itself is GitHub's
+  the picture in web/breath*.webp, web/card.jpg, docs/hero.webp and docs/live.webp is AI-generated
+  the NYXON and Nyxper names and logos are NYXON's and are not covered by the licence of the code

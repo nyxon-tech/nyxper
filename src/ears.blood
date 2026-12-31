@@ -1,0 +1,149 @@
+/// One speaker, live: samples go in as they come, tokens come out.
+namespace nyxper
+
+pub struct Model {
+    pub front: Front
+    pub enc: Encoder
+    pub dec: Decoder
+    pub pieces: Vec<str>
+    /// The languages it hears, as their codes.
+    pub langs: Vec<str>
+    /// Rows (20 ms) the encoder takes at a time.
+    chunk: u64
+    /// Speech begins above the first and ends below the second of these, by the voice detector.
+    pub on: f32
+    pub off: f32
+}
+
+/// The number of a language by its code; an empty code is the first one.
+pub fn Model.lang(m: Model, code: str) -> Option<u64> {
+    if code.len() == 0 { return .Some(0) }
+    for i in 0..m.langs.len() { if m.langs[i] == code { return .Some(i) } }
+    .None
+}
+
+pub struct Stream {
+    fb: Fbank
+    audio: Vec<f32>
+    /// Samples already dropped from the front of `audio`.
+    off: u64
+    frames: u64
+    front: FrontState
+    rows: Vec<f32>
+    enc: EncState
+    dec: DecState
+    pub tokens: Vec<Token>
+}
+
+pub fn Model.read(bytes: [u8]) -> Model fails { BadModel } {
+    let z = Tzf.read(bytes)?
+    let langs: Vec<str> = []
+    for i in 0..z.setting("n_langs")? { langs.push(z.words("lang.$i")) }
+    if langs.len() == 0 || langs.len() > 16 { fail BadModel { what: "no language" } }
+    let on = z.chance("vad_on", 0.5)?
+    let off = z.chance("vad_off", on * 0.7)?
+    Model { langs, chunk: z.setting("chunk")?, on, off, front: Front.load(z, bytes)?, enc: Encoder.load(z, bytes)?, dec: Decoder.load(z, bytes)?, pieces: z.pieces.clone() }
+}
+
+pub fn Stream.new(m: Model, lang: u64) -> Stream requires lang < m.langs.len() {
+    Stream {
+        fb: Fbank.new(), audio: [], off: 0, frames: 0, front: FrontState.new(lang), rows: []
+        enc: EncState.new(m.enc, LEFT, m.chunk), dec: DecState.new(m.dec, lang), tokens: []
+    }
+}
+
+/// Takes 16 kHz mono samples; whatever they complete is in `tokens` afterwards.
+pub fn Stream.push(mut s: Stream, m: Model, x: [f32]) {
+    s.audio.append_copy(x.to_vec())
+    listen(m, mut s, frames_ready(s.off + s.audio.len()))
+    m.front.step(mut s.front, mut s.rows)
+    while s.rows.len() >= m.chunk * D0 { chunk(m, mut s, m.chunk) }
+}
+
+/// The recording is over: hears what is left of it.
+pub fn Stream.finish(mut s: Stream, m: Model) {
+    listen(m, mut s, frames_total(s.off + s.audio.len()))
+    m.front.step(mut s.front, mut s.rows)
+    m.front.finish(mut s.front, mut s.rows)
+    while s.rows.len() >= m.chunk * D0 { chunk(m, mut s, m.chunk) }
+    if s.rows.len() > 0 { chunk(m, mut s, s.rows.len() / D0) }
+}
+
+priv fn listen(_m: Model, mut s: Stream, upto: u64) {
+    while s.frames < upto {
+        s.fb.frame(s.audio, s.off, s.frames, mut s.front.feats)
+        s.frames += 1
+    }
+    let keep = frame_start(s.frames)
+    if keep > s.off {
+        s.audio.drop_front(keep - s.off)
+        s.off = keep
+    }
+}
+
+/// The next `n` rows through the encoder and the decoder; the last chunk is filled up with its last row.
+priv fn chunk(m: Model, mut s: Stream, n: u64) {
+    let full = (n + 3) / 4 * 4
+    while s.rows.len() < full * D0 { s.rows.push(s.rows[s.rows.len() - D0]) }
+    m.enc.step(mut s.enc, mut s.rows.slice_mut(0, full * D0), n, true)
+    m.dec.greedy(mut s.dec, s.rows.view_of()[0..full * D0], (n + 1) / 2, mut s.tokens)
+    s.rows.drop_front(full * D0)
+}
+
+/// What the rows after the last whole chunk already say, heard early and forgotten again.
+pub fn Stream.peek(mut s: Stream, m: Model) -> Vec<Token> {
+    let n = s.rows.len() / D0 / 4 * 4
+    let out: Vec<Token> = []
+    if n == 0 { return out }
+    let rows = s.rows.slice(0, n * D0)
+    m.enc.step(mut s.enc, mut rows.view_of_mut(), n, false)
+    let d = s.dec.clone()
+    m.dec.greedy(mut d, rows, n / 2, mut out)
+    out
+}
+
+/// Ready for the next utterance, with the memory it already has.
+pub fn Stream.reset(mut s: Stream, m: Model) {
+    s.audio.clear()
+    s.off = 0
+    s.frames = 0
+    s.front.reset()
+    s.rows.clear()
+    s.enc.reset(m.enc)
+    s.dec = DecState.new(m.dec, s.dec.lang)
+    s.tokens.clear()
+}
+
+/// The room a whole utterance needs; one serves any number of speakers.
+pub struct Whole { fb: Fbank, front: FrontState, enc: EncState, rows: Vec<f32> }
+
+pub fn Whole.new(m: Model) -> Whole { Whole { fb: Fbank.new(), front: FrontState.new(0), enc: EncState.new(m.enc, 0, LONGEST), rows: [] } }
+
+/// Hears up to 30 s at once, every frame with all the others in view: slower, and as right as the model gets.
+pub fn Whole.hear(mut w: Whole, m: Model, lang: u64, x: [f32]) -> Vec<Token> requires x.len() <= 480000 && lang < m.langs.len() {
+    let out: Vec<Token> = []
+    let frames = frames_total(x.len())
+    if frames < 16 { return out }
+    w.rows.clear()
+    w.front.reset()
+    w.front.lang = lang
+    w.enc.reset(m.enc)
+    for i in 0..frames {
+        w.fb.frame(x, 0, i, mut w.front.feats)
+        if i % 32 == 31 { m.front.step(mut w.front, mut w.rows) }
+    }
+    m.front.step(mut w.front, mut w.rows)
+    m.front.finish(mut w.front, mut w.rows)
+    let n = w.rows.len() / D0
+    while w.rows.len() % (4 * D0) != 0 { w.rows.push(w.rows[w.rows.len() - D0]) }
+    m.enc.step(mut w.enc, mut w.rows.view_of_mut(), n, true)
+    let d = DecState.new(m.dec, lang)
+    m.dec.greedy(mut d, w.rows, (n + 1) / 2, mut out)
+    out
+}
+
+pub fn Model.text(m: Model, tokens: [Token]) -> str {
+    let out = ""
+    for t in tokens { if t.id != 12 { out = "$out${m.pieces[t.id.to_u64()]}" } }
+    out.replace("▁", " ").trim().clone()
+}

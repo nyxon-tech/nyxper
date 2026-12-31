@@ -1,0 +1,408 @@
+/// The Zapformer encoder as a real stream: every layer keeps the keys and values of the last 2.56 s, the
+/// tail of its convolution and its running sums, so a chunk costs the chunk and not the window behind it.
+/// Fed a chunk at a time it gives exactly what the whole recording gives under the model's streaming mask;
+/// fed everything at once it is the full-context encoder.
+namespace nyxper
+
+pub const D0: u64 = 256
+const HEADS: u64 = 4
+const QD: u64 = 48
+const PD: u64 = 4
+const VD: u64 = 64
+const QS: u64 = 192
+const VS: u64 = 256
+const FREQS: u64 = 64
+/// Rows (20 ms) of the past a chunk may look at.
+pub const LEFT: u64 = 128
+/// The longest piece the encoder takes in one go: 30 s.
+pub const LONGEST: u64 = 1504
+
+struct Ffn { up: Q4, down: Q4 }
+
+struct Conv { up: Q4, taps: Vec<f32>, mean: Vec<f32>, down: Q4 }
+
+struct Layer {
+    ff1: Ffn
+    norm_scale: f32
+    norm_eps: f32
+    qkp: Q4
+    vg: Q4
+    /// Head, position channel, lag from `-(LONGEST / ds - 1)` up.
+    lags: Vec<f32>
+    mean: Vec<f32>
+    out: Q4
+    conv: Option<Conv>
+    ff2: Option<Ffn>
+    scale: f32
+    offset: f32
+    frames: f32
+    sum: f32
+}
+
+struct Stack {
+    ds: u64
+    dim: u64
+    kernel: u64
+    down: F32
+    up: F32
+    input_scale: f32
+    residual: Vec<f32>
+    layers: Vec<Layer>
+}
+
+/// `zip` is the other kind of encoder a pack may have; then the rest is empty.
+pub struct Encoder { stacks: Vec<Stack>, scale: f32, eps: f32, zip: Option<Zip> }
+
+struct LayerState {
+    /// Head and channel, then time: scoring runs along time.
+    keys: Vec<f32>
+    values: Vec<f32>
+    values_sum: Vec<f32>
+    /// The last `kernel - 1` inputs of the convolution, then room for the new ones.
+    tail: Vec<f32>
+    tail_sum: Vec<f32>
+    power: f32
+}
+
+pub struct EncState {
+    /// Rows seen, at the encoder's own rate.
+    pub seen: u64
+    /// Rows of the past the keys have room for, and rows one step may bring.
+    past: u64
+    most: u64
+    layers: Vec<LayerState>
+    s: Scratch
+    x: Vec<f32>
+    by: Vec<f32>
+    orig: Vec<f32>
+    h: Vec<f32>
+    y: Vec<f32>
+    z: Vec<f32>
+    score: Vec<f32>
+    /// One, when the encoder is a Zipformer.
+    zip: Vec<ZipState>
+}
+
+priv fn square(x: f32) -> f32 { x * x }
+
+/// How a relative distance looks to the position heads: row `d` has 64 cosine and 64 sine features.
+priv fn lag_basis(n: u64) -> Vec<f32> {
+    let e: f64 = 2.718281828459045
+    let pi: f64 = 3.141592653589793
+    let low: f64 = 0.001
+    let (lo, hi) = (low.ln(), (1.0 + low).ln())
+    let freq = Vec.from_fn(FREQS) { k => if k == 0 { 0.0 } else { pi * (e.pow(lo + (hi - lo) * k.to_f64() / 63.0) - low) } }
+    let out: Vec<f32> = Vec.filled(n * 2 * FREQS, 0.0)
+    for k in 0..FREQS {
+        let wl = if k == 0 { freq[1] - freq[0] } else { freq[k] - freq[k - 1] }
+        let wr = if k == FREQS - 1 { freq[k] - freq[k - 1] } else { freq[k + 1] - freq[k] }
+        let area = 0.5 * (wl + wr)
+        out[k] = 1.0
+        for d in 1..n {
+            let t = d.to_f64()
+            let (a, r, l) = (freq[k] * t, (freq[k] - wr) * t, (freq[k] + wl) * t)
+            let at = d * 2 * FREQS + k
+            out[at] = (((a.cos() - r.cos()) / (wr * t * t) + (a.cos() - l.cos()) / (wl * t * t)) / area).to_f32()
+            out[at + FREQS] = (((a.sin() - r.sin()) / (wr * t * t) + (a.sin() - l.sin()) / (wl * t * t)) / area).to_f32()
+        }
+    }
+    out
+}
+
+pub fn columns(w: [f32], rows: u64, cols: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(rows * cols)
+    for c in 0..cols {
+        for r in 0..rows { out.push(w[r * cols + c]) }
+    }
+    out
+}
+
+priv fn load_ffn(z: Tzf, b: [u8], p: str, dim: u64) -> Ffn fails { BadModel } {
+    let hidden = dim * 4
+    let wide = if z.has("$p.in_proj.bias", 1536) { 1536 } else { if z.has("$p.in_proj.bias", 1024) { 1024 } else { hidden } }
+    Ffn { up: z.q4(b, "$p.in_proj", wide, dim)?, down: z.q4(b, "$p.out_proj", dim, wide)? }
+}
+
+priv fn load_layer(z: Tzf, b: [u8], p: str, dim: u64, kernel: u64, basis: [f32], n: u64) -> Layer fails { BadModel } {
+    let rel = z.floats(b, "$p.self_attn.rel_pos.weight", HEADS * PD * 2 * FREQS)?
+    let span = 2 * n - 1
+    let lags: Vec<f32> = Vec.filled(HEADS * PD * span, 0.0)
+    for c in 0..HEADS * PD {
+        for d in 0..n {
+            let (even, odd) = (0.0f32, 0.0f32)
+            for k in 0..FREQS {
+                even += rel[c * 2 * FREQS + k] * basis[d * 2 * FREQS + k]
+                odd += rel[c * 2 * FREQS + FREQS + k] * basis[d * 2 * FREQS + FREQS + k]
+            }
+            lags[c * span + n - 1 + d] = even + odd
+            lags[c * span + n - 1 - d] = even - odd
+        }
+    }
+    let conv: Option<Conv> = if kernel == 0 { .None } else {
+        .Some(Conv {
+            up: z.q4(b, "$p.conv_module.in_proj", 2 * dim, dim)?
+            taps: columns(z.floats(b, "$p.conv_module.depthwise_conv.weight", dim * kernel)?, dim, kernel)
+            mean: z.floats(b, "$p.conv_module.weighted_mean.weights", dim)?
+            down: z.q4(b, "$p.conv_module.out_proj", dim, dim)?
+        })
+    }
+    let ff2: Option<Ffn> = if kernel == 0 { .None } else { .Some(load_ffn(z, b, "$p.feed_forward2", dim)?) }
+    let frames = 100.0 * z.number(b, "$p.norm.ballast_frames")?.abs()
+    Layer {
+        ff1: load_ffn(z, b, "$p.feed_forward1", dim)?
+        norm_scale: z.number(b, "$p.self_attn.in_norm.scale")?
+        norm_eps: square(z.number(b, "$p.self_attn.in_norm.eps")?).max(0.000000000001)
+        qkp: z.q4(b, "$p.self_attn.qkp_in_proj", 2 * QS + HEADS * PD, dim)?
+        vg: z.q4(b, "$p.self_attn.vg_in_proj", 3 * VS, dim)?
+        lags
+        mean: z.floats(b, "$p.self_attn.weighted_mean.weights", VS)?
+        out: z.q4(b, "$p.self_attn.out_proj", dim, VS)?
+        conv
+        ff2
+        scale: z.number(b, "$p.norm.scale")?
+        offset: z.number(b, "$p.norm.offset")?
+        frames
+        sum: frames * square(z.number(b, "$p.norm.ballast_rms")?)
+    }
+}
+
+pub fn Encoder.load(z: Tzf, b: [u8]) -> Encoder fails { BadModel } {
+    if !z.knows("arch") { return Encoder { stacks: [], scale: 0.0, eps: 0.0, zip: .Some(Zip.load(z, b)?) } }
+    let chunk = z.setting("chunk")?
+    if z.setting("arch")? != 1 || (chunk != 16 && chunk != 32) || z.setting("left_context")? != LEFT || z.setting("encoder_dim.0")? != D0 {
+        fail BadModel { what: "not a Zapformer this engine knows" }
+    }
+    let stacks: Vec<Stack> = []
+    for s in 0..z.setting("n_stacks")? {
+        let p = "encoder.encoders.$s"
+        let dim = z.setting("encoder_dim.$s")?
+        let ds = z.setting("downsampling_factor.$s")?
+        let kernel = z.setting("cnn_module_kernel.$s")?
+        if ds == 0 || chunk % ds != 0 || z.setting("num_heads.$s")? != HEADS || z.setting("query_head_dim.$s")? != QD
+            || z.setting("value_head_dim.$s")? != VD || z.setting("pos_head_dim.$s")? != PD {
+            fail BadModel { what: "not a Zapformer this engine knows" }
+        }
+        let w = z.floats(b, "$p.proj.weight", dim * D0 * ds)?
+        let basis = lag_basis(LONGEST / ds)
+        let count = z.setting("num_encoder_layers.$s")?
+        let layers: Vec<Layer> = []
+        for l in 0..count { layers.push(load_layer(z, b, "$p.layers.$l", dim, kernel, basis, LONGEST / ds)?) }
+        stacks.push(Stack {
+            ds, dim, kernel
+            down: F32.pack(dim, D0 * ds, w, Vec.filled(dim, 0.0))
+            up: F32.pack(D0 * ds, dim, columns(w, dim, D0 * ds), Vec.filled(D0 * ds, 0.0))
+            input_scale: z.number(b, "$p.input_scale")?
+            residual: z.floats(b, "$p.residual_scales", count + 1)?
+            layers
+        })
+    }
+    Encoder { stacks, scale: z.number(b, "encoder.out_norm.scale")?, eps: square(z.number(b, "encoder.out_norm.eps")?).max(0.000000000001), zip: .None }
+}
+
+/// A fresh stream with room for `past` rows behind and `most` new rows a step.
+pub fn EncState.new(m: Encoder, past: u64, most: u64) -> EncState {
+    let layers: Vec<LayerState> = []
+    for st in m.stacks {
+        for l in st.layers {
+            let tail = if st.kernel == 0 { 0 } else { (st.kernel - 1 + most / st.ds) * st.dim }
+            layers.push(LayerState {
+                keys: Vec.filled(QS * (past + most) / st.ds, 0.0)
+                values: Vec.filled(VS * (past + most) / st.ds, 0.0)
+                values_sum: Vec.filled(VS, 0.0)
+                tail: Vec.filled(tail, 0.0)
+                tail_sum: Vec.filled(st.dim, 0.0)
+                power: l.sum
+            })
+        }
+    }
+    EncState { seen: 0, past, most, layers, s: Scratch.new(), x: [], by: [], orig: [], h: [], y: [], z: [], score: [], zip: match m.zip { .Some(z) => [ZipState.new(z, past, most)], .None => [] } }
+}
+
+/// Forgets everything, as at the start of an utterance.
+pub fn EncState.reset(mut e: EncState, m: Encoder) {
+    e.seen = 0
+    for i in 0..e.zip.len() { e.zip[i].reset() }
+    let at: u64 = 0
+    for st in m.stacks {
+        for l in st.layers {
+            std.slice.fill(mut e.layers[at].values_sum.view_of_mut(), 0.0)
+            std.slice.fill(mut e.layers[at].tail.view_of_mut(), 0.0)
+            std.slice.fill(mut e.layers[at].tail_sum.view_of_mut(), 0.0)
+            e.layers[at].power = l.sum
+            at += 1
+        }
+    }
+}
+
+priv fn ffn(f: Ffn, mut s: Scratch, mut x: [f32], t: u64, mut h: Vec<f32>, mut y: Vec<f32>) {
+    fit(mut h, t * f.up.n, 0.0)
+    f.up.apply(mut s, x, t, mut h.view_of_mut())
+    silu(mut h.view_of_mut())
+    fit(mut y, t * f.down.n, 0.0)
+    f.down.apply(mut s, h, t, mut y.view_of_mut())
+    add(mut x, y)
+}
+
+/// Turns scores into weights in place: `exp(x - max) / sum`.
+pub fn softmax(mut x: [f32]) {
+    let top = x[0]
+    for v in x { top = top.max(v) }
+    let all: f32 = 0.0
+    for i in 0..x.len() { x[i] = fast_exp(x[i] - top) }
+    for v in x { all += v }
+    let inv = 1.0 / all
+    for i in 0..x.len() { x[i] = x[i] * inv }
+}
+
+/// `y += a x0 + b x1 + c x2 + d x3`
+@inline
+pub fn axpy4(mut y: [f32], a: f32, x0: [f32], b: f32, x1: [f32], c: f32, x2: [f32], d: f32, x3: [f32])
+    requires x0.len() == y.len() && x1.len() == y.len() && x2.len() == y.len() && x3.len() == y.len() {
+    for i in 0..y.len() { y[i] = y[i] + a * x0[i] + b * x1[i] + c * x2[i] + d * x3[i] }
+}
+
+/// Attention over `had` remembered rows and the `t` new ones; adds to `e.x`.
+priv fn attend(l: Layer, mut e: EncState, at: u64, dim: u64, ds: u64, t: u64, keep: bool) {
+    let seen = e.seen / ds
+    let past = e.past / ds
+    let room = past + e.most / ds
+    let had = if seen < past { seen } else { past }
+    let all = had + t
+    let span = 2 * (LONGEST / ds) - 1
+    fit(mut e.z, t * dim, 0.0)
+    for i in 0..t {
+        let row = e.orig.view_of()[i * dim..(i + 1) * dim]
+        let mult = l.norm_scale / (power(row) + l.norm_eps).sqrt()
+        for c in 0..dim { e.z[i * dim + c] = row[c] * mult }
+    }
+    let wide = l.qkp.n
+    fit(mut e.h, t * wide, 0.0)
+    l.qkp.apply(mut e.s, e.z, t, mut e.h.view_of_mut())
+    fit(mut e.y, t * 3 * VS, 0.0)
+    l.vg.apply(mut e.s, e.x, t, mut e.y.view_of_mut())
+    for i in 0..t {
+        let row = i * 3 * VS
+        sigmoids(mut e.y.slice_mut(row + VS, row + 3 * VS))
+        for c in 0..VS { e.layers[at].values[(had + i) * VS + c] = e.y[row + c] * e.y[row + VS + c] }
+        for c in 0..QS { e.layers[at].keys[c * room + had + i] = e.h[i * wide + QS + c] }
+    }
+    fit(mut e.z, t * VS, 0.0)
+    let sum = e.layers[at].values_sum.clone()
+    for i in 0..t {
+        add(mut sum.view_of_mut(), e.layers[at].values.view_of()[(had + i) * VS..(had + i + 1) * VS])
+        let inv = 1.0 / (seen + i + 1).to_f32()
+        for c in 0..VS { e.z[i * VS + c] = sum[c] * inv * l.mean[c] }
+        for h in 0..HEADS {
+            fit(mut e.score, all, 0.0)
+            std.slice.fill(mut e.score.view_of_mut(), 0.0)
+            let q = i * wide + h * QD
+            for c in 0..QD / 4 {
+                let k = (h * QD + c * 4) * room
+                let keys = e.layers[at].keys.view_of()
+                axpy4(mut e.score.view_of_mut(), e.h[q + c * 4], keys[k..k + all], e.h[q + c * 4 + 1], keys[k + room..k + room + all],
+                    e.h[q + c * 4 + 2], keys[k + 2 * room..k + 2 * room + all], e.h[q + c * 4 + 3], keys[k + 3 * room..k + 3 * room + all])
+            }
+            for j in 0..all { e.score[j] = e.score[j] * 0.14433757 }
+            let p = i * wide + 2 * QS + h * PD
+            let from = h * PD * span + LONGEST / ds - 1 - had - i
+            axpy4(mut e.score.view_of_mut(), e.h[p], l.lags.view_of()[from..from + all], e.h[p + 1], l.lags.view_of()[from + span..from + span + all],
+                e.h[p + 2], l.lags.view_of()[from + 2 * span..from + 2 * span + all], e.h[p + 3], l.lags.view_of()[from + 3 * span..from + 3 * span + all])
+            softmax(mut e.score.view_of_mut())
+            for j in 0..all {
+                let v = j * VS + h * VD
+                axpy(mut e.z.slice_mut(i * VS + h * VD, i * VS + h * VD + VD), e.score[j], e.layers[at].values.view_of()[v..v + VD])
+            }
+        }
+        for c in 0..VS { e.z[i * VS + c] = e.z[i * VS + c] * e.y[i * 3 * VS + 2 * VS + c] }
+    }
+    fit(mut e.y, t * dim, 0.0)
+    l.out.apply(mut e.s, e.z, t, mut e.y.view_of_mut())
+    add(mut e.x.view_of_mut(), e.y)
+    if keep {
+        e.layers[at].values_sum = sum
+        if all > past {
+            let gone = all - past
+            e.layers[at].values.copy_within(0, gone * VS, past * VS)
+            for c in 0..QS { e.layers[at].keys.copy_within(c * room, c * room + gone, past) }
+        }
+    }
+}
+
+priv fn convolve(c: Conv, mut e: EncState, at: u64, dim: u64, ds: u64, kernel: u64, t: u64, keep: bool) {
+    let seen = e.seen / ds
+    fit(mut e.z, t * dim, 0.0)
+    for i in 0..t * dim { e.z[i] = e.x[i] * 3.0 }
+    fit(mut e.h, t * 2 * dim, 0.0)
+    c.up.apply(mut e.s, e.z, t, mut e.h.view_of_mut())
+    let sum = e.layers[at].tail_sum.clone()
+    std.slice.fill(mut e.z.view_of_mut(), 0.0)
+    for i in 0..t {
+        let row = i * 2 * dim
+        let new = (kernel - 1 + i) * dim
+        let _ = std.slice.copy_from(mut e.layers[at].tail.slice_mut(new, new + dim), e.h.view_of()[row..row + dim])
+        add(mut sum.view_of_mut(), e.h.view_of()[row..row + dim])
+        sigmoids(mut e.h.slice_mut(row + dim, row + 2 * dim))
+        let inv = 1.0 / (seen + i + 1).to_f32()
+        for j in 0..kernel {
+            mul_add(mut e.z.slice_mut(i * dim, (i + 1) * dim), c.taps.view_of()[j * dim..(j + 1) * dim],
+                e.layers[at].tail.view_of()[(i + j) * dim..(i + j + 1) * dim])
+        }
+        for k in 0..dim { e.z[i * dim + k] = (e.z[i * dim + k] + sum[k] * inv * c.mean[k]) * e.h[row + dim + k] }
+    }
+    silu(mut e.z.view_of_mut())
+    fit(mut e.y, t * dim, 0.0)
+    c.down.apply(mut e.s, e.z, t, mut e.y.view_of_mut())
+    add(mut e.x.view_of_mut(), e.y)
+    if keep {
+        e.layers[at].tail_sum = sum
+        e.layers[at].tail.copy_within(0, t * dim, (kernel - 1) * dim)
+    }
+}
+
+/// Runs `rows` (a multiple of 4 rows of 256, at most what the state has room for) through every layer and
+/// leaves them as half as many rows of 512; `real` of them are sound and the rest repeats the last. Without `keep` the stream stays where it was: a look ahead.
+pub fn Encoder.step(m: Encoder, mut e: EncState, mut rows: [f32], real: u64, keep: bool) requires rows.len() % 1024 == 0 && rows.len() / D0 <= e.most && real > 0 && real * D0 <= rows.len() {
+    let n = rows.len() / D0
+    if m.zip is .Some(z) {
+        z.step(mut e.zip[0], mut rows, real, keep)
+        if keep { e.seen += n }
+        return
+    }
+    let at: u64 = 0
+    for st in m.stacks {
+        let (t, dim) = (n / st.ds, st.dim)
+        fit(mut e.x, t * dim, 0.0)
+        st.down.apply(rows, t, mut e.x.view_of_mut())
+        fit(mut e.by, t * dim, 0.0)
+        for i in 0..t * dim {
+            e.by[i] = st.residual[0] * e.x[i]
+            e.x[i] = e.x[i] * st.input_scale
+        }
+        for l in 0..st.layers.len() {
+            let layer = st.layers[l]
+            copy_to(mut e.orig, e.x)
+            ffn(layer.ff1, mut e.s, mut e.x.view_of_mut(), t, mut e.h, mut e.y)
+            attend(layer, mut e, at, dim, st.ds, t, keep)
+            if layer.conv is .Some(c) { convolve(c, mut e, at, dim, st.ds, st.kernel, t, keep) }
+            if layer.ff2 is .Some(f) { ffn(f, mut e.s, mut e.x.view_of_mut(), t, mut e.h, mut e.y) }
+            let run = e.layers[at].power
+            for i in 0..t {
+                for c in i * dim..(i + 1) * dim { e.x[c] = e.orig[c] + 0.25 * (e.x[c] - e.orig[c]) }
+                run += power(e.x.view_of()[i * dim..(i + 1) * dim])
+                let mult = layer.scale * ((layer.frames + (e.seen / st.ds + i + 1).to_f32()) / run.max(0.000000000001)).sqrt() + layer.offset
+                for c in i * dim..(i + 1) * dim { e.x[c] = (e.x[c] * mult).max(-5.0).min(5.0) }
+            }
+            if keep { e.layers[at].power = run }
+            axpy(mut e.by.view_of_mut(), st.residual[l + 1], e.x)
+            at += 1
+        }
+        fit(mut e.y, n * D0, 0.0)
+        st.up.apply(e.by, t, mut e.y.view_of_mut())
+        add(mut rows, e.y)
+    }
+    for i in 0..n / 2 {
+        let mult = m.scale / (power(rows[i * 512..(i + 1) * 512]) + m.eps).sqrt()
+        for c in i * 512..(i + 1) * 512 { rows[c] = rows[c] * mult }
+    }
+    if keep { e.seen += n }
+}

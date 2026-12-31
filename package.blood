@@ -1,0 +1,6 @@
+Package {
+    name: "nyxper"
+    src: "src"
+    entry: "nyxper.main"
+    ffi: Ffi { symbols: ["nyxper_open", "nyxper_join", "nyxper_push", "nyxper_hear", "nyxper_read", "nyxper_close", "nyxper_tongue", "nyxper_say", "nyxper_said", "nyxper_hush", "nyxper_mend", "nyxper_ask", "nyxper_which", "nyxper_told", "nyxper_open_for"] }
+}

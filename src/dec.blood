@@ -1,0 +1,287 @@
+/// The token side of the transducer: what was said so far, and the joiner that turns an encoder frame into a
+/// token and a duration.
+namespace nyxper
+
+pub const E: u64 = 512
+/// Before the first word: no token at all. The network was trained with a row of zeros there, then one blank.
+const NOTHING: u32 = 0xffff_ffffu32
+/// Tokens in a row that may take no time; without durations, tokens one frame may hold.
+const STUCK: u64 = 5
+const CROWDED: u64 = 3
+
+/// The second look over the decoder's last four outputs that some packs have.
+struct Mixer { mix: Vec<f32>, bias: Vec<f32>, up: I8, down: I8, gate: f32 }
+
+/// The LSTM over everything said since the pause, which other packs have.
+struct Memory { new: I8, old: I8, out: I8, gate: f32 }
+
+pub struct Decoder {
+    pub vocab: u64
+    emb: Vec<f32>
+    /// Tokens the network looks back at, and how many of them one step of its convolution sees.
+    context: u64
+    steps: u64
+    /// Output, then input of its group of 4, then the steps.
+    conv: Vec<f32>
+    mixer: Option<Mixer>
+    memory: Option<Memory>
+    /// One row for each language, where there is one.
+    lang: Vec<f32>
+    /// For each language, what a word piece of another one costs.
+    foreign: Vec<Vec<f32>>
+    from_enc: I8
+    from_dec: I8
+    out: I8
+    /// How long a token takes; without it every token waits for the next blank.
+    durations: Option<F32>
+}
+
+@derive(Copy)
+pub struct Token { pub id: u32, pub frame: u32 }
+
+pub struct DecState {
+    pub lang: u64
+    context: Vec<u32>
+    said: Vec<f32>
+    /// What the memory puts out and what it holds.
+    h: Vec<f32>
+    c: Vec<f32>
+    skip: u64
+    run: u64
+    frame: u64
+    enc: Vec<f32>
+    a: Vec<f32>
+    b: Vec<f32>
+}
+
+pub fn Decoder.load(z: Tzf, b: [u8]) -> Decoder fails { BadModel } {
+    let vocab = z.pieces.len()
+    let context = z.setting("context")?
+    let double = z.knows("dec_conv2_k")
+    if context == 0 || context > 16 || vocab < 3 || (double && (z.setting("dec_conv2_k")? != 4 || context < 4)) {
+        fail BadModel { what: "not a decoder this engine knows" }
+    }
+    let steps = if double { context - 3 } else { context }
+    let none: Vec<f32> = Vec.filled(E, 0.0)
+    let mixer: Option<Mixer> = if !double { .None } else {
+        .Some(Mixer {
+            mix: z.floats(b, "decoder.conv2_dw.weight", E * 4)?
+            bias: z.floats(b, "decoder.conv2_dw.bias", E)?
+            up: z.i8(b, "decoder.conv2_in.weight", E, E, z.floats(b, "decoder.conv2_in.bias", E)?)?
+            down: z.i8(b, "decoder.conv2_out.weight", E, E / 2, none)?
+            gate: z.number(b, "decoder.conv2_gate.g")?
+        })
+    }
+    let memory: Option<Memory> = if !z.has("decoder.lstm_gate_m.g", 1) { .None } else {
+        let bias = z.floats(b, "decoder.lstm.bias_ih_l0", 4 * E)?
+        add(mut bias.view_of_mut(), z.floats(b, "decoder.lstm.bias_hh_l0", 4 * E)?)
+        .Some(Memory {
+            new: z.i8(b, "decoder.lstm.weight_ih_l0", 4 * E, E, bias)?
+            old: z.i8(b, "decoder.lstm.weight_hh_l0", 4 * E, E, Vec.filled(4 * E, 0.0))?
+            out: z.i8(b, "decoder.lstm_proj.weight", E, E, Vec.filled(E, 0.0))?
+            gate: z.number(b, "decoder.lstm_gate_m.g")?
+        })
+    }
+    let durations: Option<F32> = if !z.has("joiner.duration_linear.weight", 5 * E) { .None } else {
+        .Some(F32.pack(5, E, z.floats(b, "joiner.duration_linear.weight", 5 * E)?, z.floats(b, "joiner.duration_linear.bias", 5)?))
+    }
+    let rows = z.outputs("lang_dec") catch { _ => 0 }
+    if rows > 0 && rows < z.setting("n_langs")? { fail BadModel { what: "a language without its weights" } }
+    let lang: Vec<f32> = if rows > 0 { z.floats(b, "lang_dec.weight", rows * E)? } else { [] }
+    // a language writes with the shared pieces, those of the first language and its own
+    let (shared, size) = (z.setting("shared")?, z.setting("lang_size")?)
+    let first = !z.knows("first_block_all") || z.setting("first_block_all")? != 0
+    let foreign: Vec<Vec<f32>> = []
+    let langs = z.setting("n_langs")?
+    for l in 0..langs {
+        // letters that only another language of the pack has (Ukrainian beside Russian)
+        let theirs: Vec<str> = []
+        for k in 0..langs {
+            for c in z.words("lang.$k.own").chars() {
+                let one = ""
+                std.text.push_char(mut one, c)
+                if !z.words("lang.$l.own").contains(one) { theirs.push(one) }
+            }
+        }
+        let cost: Vec<f32> = Vec.filled(vocab, 0.0)
+        for i in shared..vocab {
+            let block = (i - shared) / size
+            if block != l && !(block == 0 && first) { cost[i] = -1000000.0 }
+        }
+        for i in 0..vocab { for c in theirs { if z.pieces[i].contains(c) { cost[i] = -1000000.0 } } }
+        foreign.push(cost)
+    }
+    Decoder {
+        vocab
+        emb: z.floats(b, "decoder.embedding.weight", vocab * E)?
+        context, steps
+        conv: z.floats(b, "decoder.conv.weight", E * 4 * steps)?
+        mixer, memory, lang, foreign
+        from_enc: z.i8(b, "joiner.encoder_proj.weight", E, E, z.floats(b, "joiner.encoder_proj.bias", E)?)?
+        from_dec: z.i8(b, "joiner.decoder_proj.weight", E, E, z.floats(b, "joiner.decoder_proj.bias", E)?)?
+        out: z.i8(b, "joiner.output_linear.weight", vocab, E, z.floats(b, "joiner.output_linear.bias", vocab)?)?
+        durations
+    }
+}
+
+pub fn DecState.new(m: Decoder, lang: u64) -> DecState {
+    let context: Vec<u32> = Vec.filled(m.context, NOTHING)
+    context[m.context - 1] = 0
+    let d = DecState { lang, context, said: Vec.filled(E, 0.0), h: Vec.filled(E, 0.0), c: Vec.filled(E, 0.0), skip: 0, run: 0, frame: 0, enc: [], a: [], b: [] }
+    recall(m, mut d, 0)
+    speak(m, mut d)
+    d
+}
+
+/// Token `id` into the memory: one step of an LSTM.
+priv fn recall(m: Decoder, mut d: DecState, id: u64) {
+    if m.memory is .Some(l) {
+        let g: Vec<f32> = Vec.filled(4 * E, 0.0)
+        let r: Vec<f32> = Vec.filled(4 * E, 0.0)
+        l.new.apply(m.emb.view_of()[id * E..id * E + E], 1, mut g.view_of_mut())
+        l.old.apply(d.h, 1, mut r.view_of_mut())
+        add(mut g.view_of_mut(), r)
+        for j in 0..E {
+            d.c[j] = sigmoid(g[E + j]) * d.c[j] + sigmoid(g[j]) * squash(g[2 * E + j])
+            d.h[j] = sigmoid(g[3 * E + j]) * squash(d.c[j])
+        }
+    }
+}
+
+/// What the last tokens say to the joiner.
+priv fn speak(m: Decoder, mut d: DecState) {
+    fit(mut d.a, E, 0.0)
+    fit(mut d.b, E, 0.0)
+    if m.mixer is .Some(x) { let _ = std.slice.copy_from(mut d.b.view_of_mut(), x.bias) }
+    for t in 0..m.context - m.steps + 1 {
+        for o in 0..E {
+            let sum: f32 = 0.0
+            for k in 0..m.steps {
+                if d.context[t + k] == NOTHING { continue }
+                let row = d.context[t + k].to_u64() * E + o / 4 * 4
+                for i in 0..4 { sum += m.conv[(o * 4 + i) * m.steps + k] * m.emb[row + i] }
+            }
+            d.a[o] = sum.max(0.0)
+            if m.mixer is .Some(x) { d.b[o] = d.b[o] + x.mix[o * 4 + t] * d.a[o] }
+        }
+    }
+    if m.mixer is .Some(x) {
+        let vg: Vec<f32> = Vec.filled(E, 0.0)
+        x.up.apply(d.b, 1, mut vg.view_of_mut())
+        for j in 0..E / 2 { vg[j] = vg[j] * (vg[E / 2 + j] * sigmoid(vg[E / 2 + j])) }
+        x.down.apply(vg.view_of()[0..E / 2], 1, mut d.b.view_of_mut())
+        axpy(mut d.a.view_of_mut(), x.gate, d.b)
+    }
+    if m.memory is .Some(l) {
+        l.out.apply(d.h, 1, mut d.b.view_of_mut())
+        axpy(mut d.a.view_of_mut(), l.gate, d.b)
+    }
+    if m.lang.len() > 0 { add(mut d.a.view_of_mut(), m.lang.view_of()[d.lang * E..(d.lang + 1) * E]) }
+    m.from_dec.apply(d.a, 1, mut d.said.view_of_mut())
+}
+
+/// What comes at an encoder frame, for all pieces, and how long it takes.
+priv fn Decoder.join(m: Decoder, d: DecState, frame: [f32], mut logits: Vec<f32>, mut long: Vec<f32>) {
+    let h: Vec<f32> = Vec.from_fn(E) { c => squash(frame[c] + d.said[c]) }
+    m.out.apply(h, 1, mut logits.view_of_mut())
+    add(mut logits.view_of_mut(), m.foreign[d.lang])
+    if m.durations is .Some(f) { f.apply(h, 1, mut long.view_of_mut()) }
+}
+
+/// Piece `id` was said.
+pub fn Decoder.take(m: Decoder, mut d: DecState, id: u64) {
+    for k in 1..m.context { d.context[k - 1] = d.context[k] }
+    d.context[m.context - 1] = id.to_u32()
+    recall(m, mut d, id)
+    speak(m, mut d)
+}
+
+/// The logarithm of what all of them come to.
+priv fn sum_of(x: [f32]) -> f32 {
+    let top = x[argmax(x, 0)]
+    let all: f32 = 0.0
+    for v in x { all += fast_exp((v - top).max(-60.0)) }
+    top + fast_ln(all)
+}
+
+/// How likely each piece was where it was heard, as a logarithm. `sound` is the encoder's output behind `from_enc`.
+pub fn Decoder.sureness(m: Decoder, lang: u64, tokens: [Token], sound: [f32]) -> Vec<f32> {
+    let logits: Vec<f32> = Vec.filled(m.vocab, 0.0)
+    let long: Vec<f32> = Vec.filled(5, 0.0)
+    let d = DecState.new(m, lang)
+    let out: Vec<f32> = []
+    for k in tokens {
+        let i = k.frame.to_u64()
+        m.join(d, sound[i * E..(i + 1) * E], mut logits, mut long)
+        out.push(logits[k.id.to_u64()] - sum_of(logits))
+        m.take(mut d, k.id.to_u64())
+    }
+    out
+}
+
+/// How likely it is that exactly `say` was said from one frame to another, after what `d` knows: the best way through,
+/// as a logarithm.
+pub fn Decoder.weigh(m: Decoder, d: DecState, sound: [f32], from: u64, to: u64, say: [u32]) -> f32 requires from < to {
+    let logits: Vec<f32> = Vec.filled(m.vocab, 0.0)
+    let long: Vec<f32> = Vec.filled(5, 0.0)
+    let timed = m.durations is .Some(_)
+    let last = to - from
+    let now: Vec<f32> = Vec.filled(last + 1, NEVER)
+    now[0] = 0.0
+    let d = d.clone()
+    for u in 0..say.len() + 1 {
+        let then: Vec<f32> = Vec.filled(last + 1, NEVER)
+        for i in 0..last {
+            if now[i] <= NEVER { continue }
+            m.join(d, sound[(from + i) * E..(from + i + 1) * E], mut logits, mut long)
+            let all = sum_of(logits)
+            let nothing = now[i] + logits[0] - all
+            let piece = if u < say.len() { now[i] + logits[say[u].to_u64()] - all } else { NEVER }
+            if timed {
+                let time = sum_of(long)
+                for s in 0..5 {
+                    let j = if i + s < last { i + s } else { last }
+                    if s > 0 { now[j] = now[j].max(nothing + long[s] - time) }
+                    if u < say.len() { then[j] = then[j].max(piece + long[s] - time) }
+                }
+            } else {
+                now[i + 1] = now[i + 1].max(nothing)
+                then[i] = piece
+            }
+        }
+        if u == say.len() { break }
+        now = then
+        m.take(mut d, say[u].to_u64())
+    }
+    now[last]
+}
+
+/// Greedy search over `t` encoder frames, going on from `d`; a jump past the last one is kept for the next call.
+pub fn Decoder.greedy(m: Decoder, mut d: DecState, enc: [f32], t: u64, mut out: Vec<Token>) requires enc.len() >= t * E {
+    fit(mut d.enc, t * E, 0.0)
+    m.from_enc.apply(enc, t, mut d.enc.view_of_mut())
+    let logits: Vec<f32> = Vec.filled(m.vocab, 0.0)
+    let long: Vec<f32> = Vec.filled(5, 0.0)
+    let timed = m.durations is .Some(_)
+    let i = d.skip
+    while i < t {
+        m.join(d, d.enc.view_of()[i * E..(i + 1) * E], mut logits, mut long)
+        let id = argmax(logits, 0)
+        if id == 0 {
+            d.run = 0
+            i += if timed { argmax(long, 1) } else { 1 }
+            continue
+        }
+        out.push(Token { id: id.to_u32(), frame: (d.frame + i).to_u32() })
+        m.take(mut d, id)
+        let step = if timed { argmax(long, 0) } else { 0 }
+        d.run = if step == 0 { d.run + 1 } else { 0 }
+        if d.run >= (if timed { STUCK } else { CROWDED }) {
+            step = 1
+            d.run = 0
+        }
+        i += step
+    }
+    d.skip = i - t
+    d.frame += t
+}

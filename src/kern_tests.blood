@@ -1,0 +1,75 @@
+namespace nyxper
+
+@overflow(wrap)
+priv fn noise(n: u64, seed: u64) -> Vec<f32> {
+    let v: Vec<f32> = []
+    let s = seed
+    for _ in 0..n {
+        s = s * 6364136223846793005 + 1442695040888963407
+        v.push((s >> 40).to_f32() / 8388608.0 - 1.0)
+    }
+    v
+}
+
+test "int4 matrix agrees with the plain sum" {
+    let (n, k, t): (u64, u64, u64) = (24, 192, 7)
+    let r = noise(n * k / 2, 3)
+    let raw: Vec<u8> = []
+    for v in r { raw.push(((v + 1.0) * 127.0).to_u8()) }
+    let scales = noise(n * k / 64, 5)
+    let x = noise(t * k, 7)
+    let m = Q4.pack(n, k, raw, scales, noise(n, 9))
+    let y: Vec<f32> = Vec.filled(t * n, 0.0)
+    let s = Scratch.new()
+    m.apply(mut s, x, t, mut y)
+    let worst: f32 = 0.0
+    for i in 0..t {
+        for o in 0..n {
+            let e: f32 = m.bias[o]
+            for c in 0..k {
+                let at = o * k + c
+                let code = ((raw[at / 2] >> ((at % 2) * 4).to_u8()) & 15).to_f32() - 8.0
+                e += code * scales[o * (k / 64) + c / 64] * x[i * k + c]
+            }
+            worst = worst.max((e - y[i * n + o]).abs())
+        }
+    }
+    // int8 activations: half a step of 1/127 on each of 192 inputs with codes up to 8 stays far below this
+    assert worst < 0.6
+}
+
+test "f32 matrix agrees with the plain sum" {
+    let (n, k, t): (u64, u64, u64) = (21, 33, 6)
+    let w = noise(n * k, 3)
+    let x = noise(t * k, 7)
+    let m = F32.pack(n, k, w, noise(n, 9))
+    let y: Vec<f32> = Vec.filled(t * n, 0.0)
+    m.apply(x, t, mut y)
+    let worst: f32 = 0.0
+    for i in 0..t {
+        for o in 0..n {
+            let e: f32 = m.bias[o]
+            for c in 0..k { e += w[o * k + c] * x[i * k + c] }
+            worst = worst.max((e - y[i * n + o]).abs())
+        }
+    }
+    assert worst < 0.0001
+}
+
+pub fn bench_q4_1536x512x4(mut b: std.perf.Bencher) -> u64 {
+    let raw: Vec<u8> = Vec.filled(1536 * 256, 0x5au8)
+    let m = Q4.pack(1536, 512, raw, noise(1536 * 8, 1), Vec.filled(1536, 0.0))
+    let x = noise(4 * 512, 2)
+    let y: Vec<f32> = Vec.filled(4 * 1536, 0.0)
+    let s = Scratch.new()
+    while b.step() { m.apply(mut s, x, 4, mut y) }
+    y[5].to_bits().to_u64()
+}
+
+pub fn bench_f32_512x512x4(mut b: std.perf.Bencher) -> u64 {
+    let m = F32.pack(512, 512, noise(512 * 512, 1), Vec.filled(512, 0.0))
+    let x = noise(4 * 512, 2)
+    let y: Vec<f32> = Vec.filled(4 * 512, 0.0)
+    while b.step() { m.apply(x, 4, mut y) }
+    y[5].to_bits().to_u64()
+}

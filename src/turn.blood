@@ -1,0 +1,155 @@
+/// One person in a meeting: cuts their sound into utterances, gives words while they speak and the settled
+/// sentence when they stop. Silence costs only the voice detector.
+namespace nyxper
+
+/// Sound kept from before the detector noticed speech, and the silence that ends an utterance: the short one after a
+/// full stop, the long one when the words so far are half a sentence, which nobody can translate.
+const BEFORE: u64 = 8192
+const AFTER: u64 = 8192
+const PATIENT: u64 = 20480
+/// From here on a shorter pause will do, and here it ends in any case.
+const LONG: u64 = 240000
+const TOO_LONG: u64 = 448000
+/// How often the words so far are looked at between two chunks: every 160 ms.
+const LOOK: u64 = 8
+/// How loud speech should be: in a much quieter microphone the voice detector misses it and the live words come out
+/// wrong. And the quietest level that is brought up to it.
+const USUAL: f32 = 0.05
+const FAINT: f32 = 0.0025
+
+pub struct Turn {
+    s: Stream
+    lang: u64
+    vad: VadState
+    /// The loudest it has been, fading by half in 45 s.
+    loud: f32
+    /// How much louder the live words hear the open utterance.
+    gain: f32
+    wait: Vec<f32>
+    said: Vec<f32>
+    on: bool
+    spoke: bool
+    quiet: u64
+    looked: u64
+    /// Samples heard so far, silence included.
+    pub at: u64
+    early: Vec<Token>
+    shown: str
+    past: Past
+}
+
+/// What a push made of the sound: words that may still change, or a finished utterance and where it began and ended
+/// (in samples).
+pub enum Heard {
+    Words(str)
+    Sentence { text: str, from: u64, to: u64 }
+    /// The sentence that began at `from` is understood better now.
+    Again { text: str, from: u64 }
+}
+
+pub fn Turn.new(m: Model, lang: u64) -> Turn requires lang < m.langs.len() {
+    Turn { s: Stream.new(m, lang), lang, vad: VadState.new(), loud: 0.0, gain: 1.0, wait: [], said: [], on: false, spoke: false, quiet: 0, looked: 0, at: 0, early: [], shown: "", past: Past.new() }
+}
+
+/// Takes 16 kHz mono samples, any number of them. `w`, which all speakers of a thread can share, hears a finished
+/// utterance once more as a whole; when it is empty the sentence is the one the live words made, and somebody else can
+/// hear the sound from `from` to `to` again; it can be "", when only a second hearing can tell.
+pub fn Turn.push(mut t: Turn, m: Model, v: Vad, mut w: Vec<Whole>, x: [f32], mut out: Vec<Heard>) {
+    t.wait.append_copy(x.to_vec())
+    let words = false
+    while t.wait.len() >= VAD_STEP {
+        let now = t.wait.slice(0, VAD_STEP)
+        t.wait.drop_front(VAD_STEP)
+        t.at += VAD_STEP
+        t.loud = (t.loud * 0.9995).max(power(now).sqrt())
+        let gain = (USUAL / t.loud.max(FAINT)).max(1.0)
+        let p = v.step(mut t.vad, louder(now, gain))
+        t.on = p > m.on || (t.on && p > m.off)
+        t.quiet = if t.on { 0 } else { t.quiet + VAD_STEP }
+        t.said.append_copy(now)
+        if !t.spoke {
+            if !t.on {
+                if t.said.len() > BEFORE { t.said.drop_front(t.said.len() - BEFORE) }
+                continue
+            }
+            t.spoke = true
+            t.gain = gain
+            t.s.push(m, louder(t.said, gain))
+        } else {
+            t.gain = t.gain.min(gain)
+            t.s.push(m, louder(now, t.gain))
+        }
+        words = true
+        let (short, long) = if t.said.len() > LONG { (AFTER / 2, AFTER) } else { (AFTER, PATIENT) }
+        if t.quiet >= long || (t.quiet >= short && closes(t.words(m))) || t.said.len() >= TOO_LONG {
+            t.close(m, mut w, mut out)
+            words = false
+        }
+    }
+    if words && t.look(m) {
+        let text = t.words(m)
+        if !less(text, t.shown) {
+            t.shown = text.clone()
+            out.push(.Words(text))
+        }
+    }
+}
+
+priv fn louder(x: [f32], gain: f32) -> Vec<f32> { Vec.from_fn(x.len()) { i => x[i] * gain } }
+
+/// Samples of the utterance that is open, from just before its first word to now; 0 in silence. They are the last ones
+/// pushed, up to the few that wait for the voice detector.
+pub fn Turn.open(t: Turn) -> u64 { if t.spoke { t.said.len() + t.wait.len() } else { 0 } }
+
+/// The microphone is off: settles what is still open.
+pub fn Turn.finish(mut t: Turn, m: Model, mut w: Vec<Whole>, mut out: Vec<Heard>) {
+    if t.spoke { t.close(m, mut w, mut out) }
+}
+
+/// Whether `text` says nothing that `shown` does not. Every second look hears the last word cut in half; showing it
+/// would make the end of the line blink.
+priv fn less(text: str, shown: str) -> bool {
+    let t = text.clone()
+    for e in [".", "؟", "?", "!", "،", ",", "。", "、", "।", "۔"] { if t.ends_with(e) { t = t[0..t.len() - e.len()].clone() } }
+    shown.starts_with(t)
+}
+
+test "a look that heard less is not shown" {
+    assert less("واقعا خیلی عالی", "واقعا خیلی عالیه.")
+    assert less("واقعا خیلی.", "واقعا خیلی عالیه")
+    assert less("", "")
+    assert !less("واقعا خیلی عالیه یعنی", "واقعا خیلی عالیه.")
+    assert !less("واقعا خیلی خوبه", "واقعا خیلی عالیه")
+}
+
+/// Whether there is anything new to read since the last look.
+priv fn Turn.look(mut t: Turn, m: Model) -> bool {
+    let rows = t.s.enc.seen + t.s.rows.len() / D0 / LOOK * LOOK
+    if rows <= t.looked { return false }
+    t.looked = rows
+    t.early = t.s.peek(m)
+    true
+}
+
+priv fn Turn.words(t: Turn, m: Model) -> str {
+    let all = t.s.tokens.clone()
+    all.append_copy(t.early)
+    m.text(all)
+}
+
+priv fn Turn.close(mut t: Turn, m: Model, mut w: Vec<Whole>, mut out: Vec<Heard>) {
+    let from = t.at - t.said.len()
+    let again: Vec<(u32, str)> = []
+    let text = if w.len() > 0 { t.past.hear(m, mut w[0], t.lang, (from / 16).to_u32(), t.said, mut again) } else {
+        t.s.finish(m)
+        m.text(t.s.tokens)
+    }
+    if text.len() > 0 || w.len() == 0 { out.push(.Sentence { text, from, to: t.at - t.quiet }) }
+    for (id, text) in again { out.push(.Again { text: text.clone(), from: id.to_u64() * 16 }) }
+    t.s.reset(m)
+    t.said.clear()
+    t.early.clear()
+    t.shown = ""
+    t.spoke = false
+    t.looked = 0
+}
