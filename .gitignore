@@ -2,6 +2,7 @@ models/
 oracle/
 __pycache__/
 web/words/
+web/speech/
 # the typeface of the site belongs to NYXON; without it the page uses the next one
 web/nyxon.woff2
 data/wav/

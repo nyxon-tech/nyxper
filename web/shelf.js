@@ -1,6 +1,8 @@
 // Written by tools/shelf.py: [path, bytes, SHA-256] of every file.
 /** Telegram's own files. */
 export const speech = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/";
+/** A copy of them on our own server, asked first: where Hugging Face is slow, it is not. */
+export const near = "https://nyxper.nyxon.tech/speech/";
 /** Mozilla's files. Its own server gives them to Firefox only, so this is a copy (tools/words.py), in parts of `part` bytes. */
 export const words = "https://nyxper.nyxon.tech/words/";
 export const part = 25165824;

@@ -1,5 +1,5 @@
 #!/bin/sh
-# What nyxper.nyxon.tech has and this repository has not: the translation models, and NYXON's typeface from NYXON's own site.
+# What nyxper.nyxon.tech has and this repository has not: the models, and NYXON's typeface from NYXON's own site.
 set -e
 cd "$(dirname "$0")/.."
 python3 tools/words.py

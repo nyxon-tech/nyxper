@@ -5,7 +5,7 @@ const FILES = ["./", "page.css", "page.js", "scene.js", "captions.js", "worker.j
 oninstall = (e) => e.waitUntil(caches.open(KEEP).then((c) => Promise.allSettled(FILES.map((f) => c.add(f)))));
 onfetch = (e) => {
   const u = new URL(e.request.url);
-  if (e.request.method !== "GET" || u.origin !== location.origin || u.pathname.startsWith("/words/")) return;
+  if (e.request.method !== "GET" || u.origin !== location.origin || /^\/(words|speech)\//.test(u.pathname)) return;
   e.respondWith(
     fetch(e.request).then(
       async (r) => {

@@ -26,7 +26,8 @@ async function get(base, [path, size, hash], name) {
     let got = 0;
     const parts = base === shelf.words ? Array.from({ length: Math.ceil(size / shelf.part) }, (_, i) => `${url}.${i}`) : [url];
     for (const from of parts) {
-      const r = await fetch(from);
+      let r = base === shelf.speech && (await fetch(shelf.near + path).catch(() => undefined));
+      if (!r?.ok) r = await fetch(from);
       if (!r.ok) throw new Error(`${new URL(from).host} answered ${r.status}`);
       for (const body = r.body.getReader(); ; ) {
         const { done, value } = await body.read();

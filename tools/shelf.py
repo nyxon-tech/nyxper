@@ -69,6 +69,8 @@ row = lambda d: "{\n" + "".join(f"  {json.dumps(k)}: {json.dumps(v, ensure_ascii
 print(f"""// Written by tools/shelf.py: [path, bytes, SHA-256] of every file.
 /** Telegram's own files. */
 export const speech = "{HF}/{REPO}/resolve/{revision}/models/";
+/** A copy of them on our own server, asked first: where Hugging Face is slow, it is not. */
+export const near = "https://nyxper.nyxon.tech/speech/";
 /** Mozilla's files. Its own server gives them to Firefox only, so this is a copy (tools/words.py), in parts of `part` bytes. */
 export const words = "https://nyxper.nyxon.tech/words/";
 export const part = {24 << 20};
