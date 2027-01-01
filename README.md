@@ -17,13 +17,13 @@ The engine is written from scratch in [Blood](https://github.com/anomalyco/blood
 ## What it does
 
 - **Writes while you talk.** Six updates a second. One takes about 40 ms of work in Chrome on a laptop and 9 ms outside it, on one core.
-- **Knows the language.** Nobody has to choose it, and changing it in the middle of a meeting is fine.
+- **Knows the language.** Say which one you speak, or let it detect it; then changing it in the middle of a meeting is fine too.
 - **Translates.** 51 languages into English and out of it, and from one to another through English.
 - **Goes back and corrects itself.** A word that was hard to hear is often said again. When it is heard well the second time, Nyxper listens to the earlier sentence once more at that one place and corrects it, but only when the sound agrees.
 - **Listens for your names.** Give it the names and terms of the meeting or the course, and it writes them as you did.
 - **Keeps quiet when nobody speaks.** Coughs, hums and mouth noises are not turned into words.
 - **Takes out slips**, in English and Persian. "On Tuesday, no sorry, on Wednesday" becomes "on Wednesday". "I I I think" becomes "I think". What was taken back can still be shown.
-- **Works offline**, page and all, for the languages you have used. A language is 30 to 40 MB, fetched the first time it is heard.
+- **Works offline**, page and all, for the languages you have used. A language is 30 to 40 MB, fetched once. A line that breaks goes on where it stopped.
 
 ## Put it in your own meeting
 
@@ -149,7 +149,7 @@ node tools/models.mjs fa fa-en                                  # models into mo
 ./nyxper --mend lines.txt                                       # take the slips out
 ```
 
-The page needs nothing but a static server: `python3 -m http.server -d web`. The speech models come from Telegram's repository on Hugging Face and the translation models from our copy of Mozilla's; the browser keeps both. To serve all of it yourself, as nyxper.nyxon.tech does, run `sh tools/site.sh` (2.6 GB of translation models) and start from [`tools/nginx.conf`](./tools/nginx.conf).
+The page needs nothing but a static server: `python3 -m http.server -d web`. The speech models come from our copy of Telegram's, or from its repository on Hugging Face when ours does not answer, and the translation models from our copy of Mozilla's; the browser keeps both. To serve all of it yourself, as nyxper.nyxon.tech does, run `sh tools/site.sh` (4 GB of models), put your address into `near` and `words` in [`web/shelf.js`](./web/shelf.js), and start from [`tools/nginx.conf`](./tools/nginx.conf).
 
 For C, Swift, Kotlin or anything else that can call a C library, build with `--emit cdylib` and no `--target`. The functions are in [`src/web.blood`](./src/web.blood), with what they take and return.
 

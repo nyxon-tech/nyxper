@@ -3,13 +3,15 @@
 //
 //   const mine = captions({ read: "en", onwords: ({ words }) => …, online: ({ id, raw, clean, other }) => … });
 //   await mine.listen(stream);
-import { hears, packs, tongues } from "./shelf.js";
+import { ask, hears, packs, tongues, vad } from "./shelf.js";
 
 /** The languages it understands, and those it can write a translation in. */
 export const speaks = Object.keys(hears);
 export const writes = ["en", ...speaks.filter((l) => tongues[`en-${l}`])];
-/** Megabytes to get before `lang` is heard for the first time. */
-export const weight = (lang) => packs[hears[lang][0]][0] / 1e6;
+/** The files that have to be here before `lang` is heard, or, for "auto", before it can tell which language it hears: [name, bytes]. */
+export const needs = (lang) => [vad, lang === "auto" ? ask : [`${hears[lang][0]}.tzf.gz`, ...packs[hears[lang][0]]]];
+/** The names of the files that are on this device already. */
+export const kept = async () => new Set((await caches.open("nyxper-2").then((c) => c.keys()).catch(() => [])).map((r) => r.url.split("/").pop()));
 
 // 16 kHz is what the models hear: a windowed sinc brings any other rate down to it
 const TAP = `registerProcessor("tap", class extends AudioWorkletProcessor {
@@ -50,6 +52,7 @@ const TAP = `registerProcessor("tap", class extends AudioWorkletProcessor {
  * read: the language of the readers. What is said in it is translated for the last other language that was spoken.
  * onwords({ words, lang, ms }) may still change; onearly({ early, into }) is their translation.
  * onlang(lang, here): the language it hears now; not here while its model is still coming.
+ * onloading({ name, file, got, of }): bytes of a file on its way; `name` is a speech pack, a pair of languages or "voice".
  * online({ id, lang, raw, clean, into, other, again }) is settled; the same id comes again when its translation is ready,
  * and with `again` when a later sentence made a word in it clear that was misheard at first. An empty `raw`: that was no speech.
  */
@@ -67,7 +70,7 @@ export function captions({ hear = "auto", first, likely = navigator.languages.ma
   const hire = (role, port) => {
     const w = new Worker(new URL("worker.js", import.meta.url), { type: "module" });
     const ready = new Promise((yes, no) => {
-      w.onmessage = ({ data }) => (data.ready ? yes() : data.error ? (no(new Error(data.error)), say(data)) : say(data));
+      w.onmessage = ({ data }) => (data.here && yes(), data.ready ? yes() : data.error ? (no(new Error(data.error)), say(data)) : say(data));
       w.onerror = (e) => no(new Error(e.message || "the worker did not start"));
     });
     w.postMessage({ job: "open", role, hear, first, likely, read, names, port }, [port]);
@@ -84,6 +87,8 @@ export function captions({ hear = "auto", first, likely = navigator.languages.ma
     live.postMessage({ job: "sound", x: new Float32Array(1600), last: true });
   };
   return {
+    /** When it can hear. */
+    ready,
     /** Hears this stream until `stop`. What is said while the models load, up to three minutes, is heard afterwards. */
     async listen(stream) {
       stop();

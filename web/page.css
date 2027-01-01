@@ -86,18 +86,65 @@ body:not(.all) .lines del.gone { display: none }
 #now { max-block-size: 3lh }
 #now.idle { color: var(--soft); font-size: 1.25rem; min-block-size: 2.4lh }
 #soon { min-block-size: 1lh; max-block-size: 2lh }
-.trouble { color: var(--red) }
-.trouble:not(:empty) { margin-block-start: .75rem }
-.bar { block-size: 2px; overflow: hidden }
-.bar i { display: block; block-size: 100%; background: var(--ink); transform: scaleX(0); transform-origin: left; transition: transform 200ms linear }
-.speak .tray { flex-wrap: wrap }
-.choice { display: inline-flex; align-items: center; gap: .4rem; min-block-size: 2.75rem; color: var(--soft); white-space: nowrap }
-select { field-sizing: content; min-block-size: 2.75rem; max-inline-size: 9rem; padding-inline-end: 1.1rem; border: 0; appearance: none; color: var(--ink); font: inherit; text-overflow: ellipsis; cursor: pointer; background: linear-gradient(45deg, transparent 50%, var(--soft) 50%) calc(100% - 5px) 55% / 4px 4px no-repeat, linear-gradient(-45deg, transparent 50%, var(--soft) 50%) calc(100% - 1px) 55% / 4px 4px no-repeat }
-.names { flex: 1 1 13rem }
-.names input { flex: 1; min-inline-size: 0; min-block-size: 2rem; border: 0; border-block-end: 1px solid var(--line); border-radius: 0; background: none; color: var(--ink); font: inherit; text-overflow: ellipsis; transition: border-color 150ms ease }
-.names input::placeholder { color: var(--soft); opacity: 1 }
-.names input:focus { outline: 0; border-color: var(--ink) }
-.check { cursor: pointer }
+.trouble { padding: 0 2rem 1.25rem; color: var(--red) }
+.trouble:empty { display: none }
+.ask, .get, .talk, [data-step=ask] .speak .tray { display: none }
+[data-step=ask] .ask, [data-step=get] .get, [data-step=talk] .talk { display: block }
+.speak .text { min-block-size: 9.5rem }
+/* nothing came and nothing was said: the message is all there is */
+[data-step=talk] .talk:has(#now:empty):has(+ .trouble:not(:empty)) { display: none }
+.talk:has(#now:empty) + .trouble { padding-block: 2rem }
+.speak h2.big { min-block-size: 0; font-weight: 400; outline: 0 }
+.likely { display: grid; grid-template-columns: repeat(4, 1fr); gap: .5rem; margin-block: 1.25rem 0 }
+.likely button { display: grid; gap: .1rem; padding: .875rem 1rem; border-radius: 1rem; background: var(--panel); text-align: start; transition: background-color 150ms ease, transform 150ms var(--out) }
+.likely b { font-size: 1.1875rem; font-weight: 450; line-height: 1.5 }
+.likely span { color: var(--soft); font-size: .8125rem }
+.likely button:active { transform: scale(.98) }
+@media (hover: hover) { .likely button:hover { background: #e8eaee } }
+.ask .acts { margin-block: .75rem .5rem }
+.get .big { min-block-size: 0 }
+progress { display: block; inline-size: 100%; block-size: .5rem; margin-block: 1.25rem .25rem; border: 0; border-radius: 1rem; overflow: hidden; appearance: none; background: var(--panel) }
+progress::-webkit-progress-bar { background: var(--panel) }
+progress::-webkit-progress-value { border-radius: 1rem; background: linear-gradient(90deg, #2443b8, #e8446e 55%, #ff9a4d); background-size: 42rem 100%; transition: inline-size 300ms linear }
+progress::-moz-progress-bar { border-radius: 1rem; background: #e8446e }
+.sides { display: flex; justify-content: space-between; gap: 1rem; font-variant-numeric: tabular-nums }
+.card .sides span:first-child { color: var(--ink) }
+
+.choice { display: inline-flex; align-items: center; gap: .4rem; min-inline-size: 2.75rem; min-block-size: 2.75rem; padding-inline: .875rem .75rem; border-radius: .875rem; background: var(--panel); white-space: nowrap; transition: background-color 150ms ease, transform 150ms var(--out) }
+.choice span { color: var(--soft) }
+.choice b { font-weight: 450; max-inline-size: 9rem; overflow: hidden; text-overflow: ellipsis }
+.choice .i { inline-size: .95rem; block-size: .95rem; color: var(--soft); transition: rotate 250ms var(--out) }
+.choice:not(#extra)[aria-expanded=true] .i { rotate: 180deg }
+.choice:active { transform: scale(.98) }
+@media (hover: hover) { .choice:hover { background: #e8eaee } }
+#extra { justify-content: center; padding: 0 }
+#extra .i { inline-size: 1.15rem; block-size: 1.15rem; color: var(--ink) }
+
+/* the list a choice opens: Nasim's, in this page's colours */
+.menu { --spring: linear(0, .024 2.5%, .082 5%, .158 7.5%, .363 13.5%, .562 20%, .702 26%, .817 33%, .902 41.5%, .956 52%, .984 65%, 1); position: fixed; inset: auto; left: var(--x); inline-size: 21rem; max-block-size: min(27rem, var(--room, 27rem)); margin: 0; padding: .375rem; border: 0; border-radius: 1.25rem; background: #fff; color: var(--ink); font-size: .9375rem; box-shadow: 0 0 0 1px #0a0b0d0f, 0 8px 16px -4px #0a0b0d14, 0 20px 40px -12px #0a0b0d29; opacity: 0; scale: .96; transition: opacity 150ms linear, scale 150ms var(--out), translate 200ms var(--out), display 200ms allow-discrete, overlay 200ms allow-discrete }
+.menu:popover-open { display: flex; flex-direction: column; opacity: 1; scale: 1; translate: 0; transition-duration: 150ms, 330ms, 330ms, 330ms, 330ms; transition-timing-function: linear, var(--spring), var(--spring), linear, linear }
+@starting-style { .menu:popover-open { opacity: 0; scale: .96 } }
+/* as tall with one row as with all of them: the field stays where it is while somebody types */
+.menu:has(.rows) { block-size: 27rem }
+.find { display: flex; align-items: center; gap: .5rem; flex: none; margin-block-end: .375rem; padding-inline: .75rem; border-radius: .875rem; background: var(--panel); color: var(--soft) }
+.menu input:not([type=checkbox]) { inline-size: 100%; min-block-size: 2.5rem; border: 0; background: none; color: var(--ink); font: inherit; outline: 0 }
+.menu input::placeholder { color: var(--soft); opacity: 1 }
+.rows { flex: 0 1 auto; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #c9cdd3 transparent }
+.title { padding: .625rem .625rem .25rem; color: var(--soft); font-size: .8125rem }
+[role=option] { display: flex; align-items: center; gap: .5rem; min-block-size: 2.5rem; padding: .25rem .625rem; border-radius: .875rem; cursor: pointer; scroll-margin-block: 2rem .375rem }
+[role=option][hidden], [role=group][hidden], .none[hidden] { display: none }
+[role=option].at { background: var(--panel) }
+[role=option]:active { scale: .98 }
+.own { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.also { flex: 1; min-inline-size: 0; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.end { color: var(--soft); font-size: .8125rem; white-space: nowrap }
+[aria-selected=true]::after { content: ""; flex: none; inline-size: 1rem; block-size: 1rem; background: var(--ink); mask: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>') center / contain no-repeat }
+.none { padding: .75rem .625rem 1rem; color: var(--soft) }
+.extra { gap: .5rem; padding: 1.125rem 1.25rem }
+.extra p { color: var(--soft); font-size: .8125rem; line-height: 1.5 }
+.extra #names { margin-block-start: .375rem; padding-inline: .75rem; border-radius: .875rem; background: var(--panel) }
+.extra #names:focus-visible { box-shadow: inset 0 0 0 1.5px var(--ink) }
+.check { display: flex; align-items: center; gap: .5rem; min-block-size: 2.5rem; cursor: pointer }
 .check input { inline-size: 1rem; block-size: 1rem; accent-color: var(--ink) }
 
 /* ---- the rest of the page: one thing at a time */
@@ -152,9 +199,16 @@ footer p { max-inline-size: 42rem }
   .tray { gap: .25rem; padding-inline: .625rem }
   .pick button { padding-inline: .7rem }
   .sample .note { display: none }
-  .speak .tray { gap: 0 .875rem }
-  .choice:not(.names, .check) span { position: absolute; clip-path: inset(50%); inline-size: 1px }
-  .choice select { max-inline-size: 6.25rem }
+  .trouble { padding-inline: 1.25rem }
+  .likely { grid-template-columns: 1fr 1fr }
+  .ask .alt { flex: 1; justify-content: center; padding-inline: .75rem; white-space: nowrap }
+  .speak .tray { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem }
+  #hear, #read { min-inline-size: 0 }
+  #stop { justify-self: start }
+  #way, #extra { grid-area: 1 / 2; justify-self: end }
+  #way { margin-inline-end: 3.5rem }
+  #read span { display: none } #read:not([data-none])::before { content: "To"; color: var(--soft) }
+  .choice b { flex: 1; text-align: start }
   .live .stage { padding-block-start: 7rem }
   .live .big { font-size: 1.3125rem }
   .two, .tongues, .model { margin-block-start: 6.5rem }
@@ -166,6 +220,16 @@ footer p { max-inline-size: 42rem }
   .sheet.code { padding: 1rem } pre { font-size: .75rem }
   #copy { inset-block: auto .25rem; inset-inline-end: .25rem }
   footer { flex-direction: column; gap: 1rem; margin-block-start: 6rem }
+}
+/* on a phone a menu is a sheet from below */
+@media (max-width: 40rem) {
+  .menu { inset: auto 0 0 !important; inline-size: 100%; max-block-size: 75dvh; padding-block-end: max(.75rem, env(safe-area-inset-bottom)); border-radius: 1.5rem 1.5rem 0 0; scale: 1; translate: 0 100% }
+  .menu:has(.rows) { block-size: 75dvh }
+  .menu:popover-open { transition-duration: 150ms, 330ms, 450ms, 450ms, 450ms }
+  @starting-style { .menu:popover-open { scale: 1; translate: 0 100% } }
+  .menu::backdrop { background: #0a0b0d52 }
+  .menu input:not([type=checkbox]) { font-size: 1rem }
+  [role=option] { min-block-size: 2.875rem }
 }
 @media (prefers-reduced-motion: no-preference) {
   h1, .intro > div { animation: rise 600ms var(--out) both }

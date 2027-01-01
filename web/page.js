@@ -1,4 +1,5 @@
-import { captions, speaks, writes } from "./captions.js";
+import { captions, kept, needs, speaks, writes } from "./captions.js";
+import { menu, pops } from "./menu.js";
 import { slips } from "./nyxper.js";
 import { BANDS, cloth, plates } from "./scene.js";
 
@@ -13,16 +14,23 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 const silk = cloth($("cloth"));
 const wear = (lang) => silk.wear(lang, /^(ar|fa|ur|he|ckb)$/.test(lang));
 
-// ---- the two choices, remembered
+// ---- the choices, remembered
 
 const known = (l, list) => (list.includes(l) ? l : undefined);
+const { timeZone } = Intl.DateTimeFormat().resolvedOptions();
+/** Spoken where this computer's clock is set to: a browser in English says little about its owner. */
+const local = speaks.filter((l) => {
+  const place = new Intl.Locale(l).maximize();
+  return (place.getTimeZones?.() ?? place.timeZones ?? []).includes(timeZone);
+});
 const mine = navigator.languages.map((l) => l.split("-")[0]);
-const option = (l) => new Option(native.get(l), l);
-const sorted = (list) => [...list].sort((a, b) => english.of(a).localeCompare(english.of(b)));
-$("hear").append(...sorted(speaks).map(option));
-$("read").append(...sorted(writes).map(option));
-$("hear").value = known(localStorage.nyxperHear, speaks) ?? "auto";
-$("read").value = known(localStorage.nyxperRead, writes) ?? known(mine[0], writes) ?? "en";
+/** The languages this person probably speaks, the surest first. */
+const likely = () => [...new Set([localStorage.nyxperLast, ...local, ...mine])].filter((l) => speaks.includes(l));
+/** What is spoken: a language, "auto", or nothing while nobody was asked. */
+let speak = known(localStorage.nyxperHear, ["auto", ...speaks]);
+/** What to translate to. Who reads the language they speak reads English. */
+let into = known(localStorage.nyxperRead, ["none", ...writes]);
+const reads = () => into ?? [...mine, "en"].find((l) => l !== speak && writes.includes(l)) ?? "none";
 
 $("names").value = localStorage.nyxperNames ?? "";
 const names = () => $("names").value.split(/[,،;؛\n]/).map((n) => n.trim()).filter(Boolean);
@@ -92,33 +100,43 @@ const hush = (p, text = "") => ((p.textContent = text), (p.lang = "en"), p.class
 
 // ---- listening
 
-let ear, node, source, coming, awaited;
-const quiet = () => hush($("now"), source ? "" : "Stopped. What was said stays here until you close this page.");
-const waits = new Map();
+let ear, source, coming, found, heardAt = 0;
 const times = [];
+/** What of every file is here: its bytes, by its name. */
+const got = new Map();
+kept().then((all) => all.forEach((f) => got.set(f, Infinity)));
+const here = (files) => files.reduce((a, [f, size]) => a + Math.min(got.get(f) ?? 0, size), 0);
+const size = (files) => files.reduce((a, [, n]) => a + n, 0);
+
+/** What the card shows: "ask" which language, "get" what it needs, or "talk". */
+function show(step) {
+  if (document.body.dataset.step === step) return;
+  document.body.dataset.step = step;
+  if (step === "ask") $("which").focus({ preventScroll: true });
+}
 
 function open() {
-  const one = known($("hear").value, speaks);
-  awaited = one ?? known(localStorage.nyxperLast, speaks);
-  ear = captions({
-    hear: one ?? "auto",
-    first: awaited,
-    likely: [localStorage.nyxperLast, ...mine],
-    read: $("read").value,
+  const first = speak === "auto" ? known(localStorage.nyxperLast, speaks) : undefined;
+  const me = (ear = captions({
+    hear: speak,
+    first,
+    likely: likely(),
+    read: reads(),
     names: names(),
     onwords: ({ words, lang, ms }) => {
       write($("now"), words, lang);
       times.push(ms);
       if (times.length > 40) times.shift();
-      $("cost").textContent = `${Math.round([...times].sort((a, b) => a - b)[times.length >> 1])} ms of work an update`;
+      $("cost").textContent = `${Math.round([...times].sort((a, b) => a - b)[times.length >> 1])} ms of work for each update`;
     },
     onearly: ({ early, into }) => {
       if (!$("now").classList.contains("idle")) write($("soon"), early, into);
     },
     onended: ({ id, lang, text }) => {
-      quiet();
       $("soon").textContent = "";
-      if (text) (row($("lines"), { id, lang, raw: text }), down());
+      if (text) row($("lines"), { id, lang, raw: text });
+      quiet();
+      down();
     },
     online: (line) => {
       if (line.raw) row($("lines"), line);
@@ -127,83 +145,135 @@ function open() {
     },
     onlang: (lang, ready) => {
       coming = ready ? undefined : lang;
-      if (ready) $("trouble").textContent = "";
-      if (ready) [localStorage.nyxperLast, awaited] = [lang];
+      found = lang;
+      if (ready) localStorage.nyxperLast = lang;
       wear(lang);
-      waiting();
+      begin();
+      paint();
     },
-    onloading: ({ name, got, of }) => {
-      got < of ? waits.set(name, [got, of]) : waits.delete(name);
-      waiting();
+    onloading: ({ file, got: n, of }) => {
+      got.set(file, Math.max(n, got.get(file) ?? 0));
+      // the translation comes while somebody is already talking
+      if (!file.endsWith(".gz") && of > 2e6) $("way").textContent = n < of ? `Translation ${Math.round((100 * n) / of)} %` : "";
+      paint();
     },
     // only a translation or a language that did not come: what is heard goes on
     onerror: (e) => {
+      if (ear !== me || !up) return;
       coming = undefined;
-      waits.clear();
-      waiting();
-      $("trouble").textContent = `A model did not arrive (${e.message}). Check your connection; the rest goes on.`;
+      $("trouble").textContent = `Something did not arrive (${e.message}). Check your connection; the rest goes on.`;
+      paint();
     },
-  });
+  }));
+  coming = speak === "auto" ? undefined : speak;
+  found = first;
+  up = false;
+  begin();
+  return me;
 }
 
 /** Follows what is said, unless somebody went up to read. */
 const down = () => innerHeight + scrollY > document.body.scrollHeight - 400 && scrollTo({ top: document.body.scrollHeight, behavior: still.matches ? "auto" : "smooth" });
 new ResizeObserver(() => document.body.classList.contains("live") && down()).observe(document.querySelector(".stage"));
 
-/** What is on its way, in the place where the words will be. */
-function waiting() {
-  const [got, of] = [...waits.values()].reduce(([a, b], [c, d]) => [a + c, b + d], [0, 0]);
-  $("bar").firstElementChild.style.transform = `scaleX(${of ? got / of : 0})`;
-  if (!node || !$("now").classList.contains("idle")) return;
-  const much = of ? `, ${Math.round(got / 1e6)} of ${Math.round(of / 1e6)} MB` : "";
-  if (coming && (coming === awaited)) hush($("now"), `Getting ${english.of(coming)} ready${much}. You can talk already.`);
-  else if (coming) hush($("now"), `That is ${english.of(coming)}. Getting its model${much}. Keep talking, it will catch up.`);
-  else if (!$("lines").childElementCount) hush($("now"), known($("hear").value, speaks) ? `Say something in ${english.of($("hear").value)}.` : "Say something, in any language.");
+/** Can it hear yet? */
+let up = false;
+/** Where a download began, to say how long it takes. */
+let since;
+const begin = () => (since = undefined);
+const files = () => needs(coming ?? found ?? speak);
+const inTime = (s) => (s < 55 ? `about ${Math.max(5, Math.ceil(s / 5) * 5)} seconds left` : s < 90 ? "about a minute left" : `about ${Math.round(s / 60)} minutes left`);
+
+/** The card, as things are now. */
+function paint() {
+  labels();
+  if (!source) return;
+  const all = files(), done = here(all), of = size(all);
+  if ((!up || coming) && done < of) {
+    since ??= { at: performance.now(), done };
+    const seconds = (performance.now() - since.at) / 1000, speed = (done - since.done) / seconds;
+    const l = coming ?? found;
+    $("getting").textContent = !l ? "Getting ready to listen" : speak === "auto" && up ? `That sounds like ${english.of(l)}. Getting it ready` : `Getting ${english.of(l)} ready`;
+    $("bar").value = done / of;
+    $("got").textContent = `${Math.floor(done / 1e6)} of ${Math.ceil(of / 1e6)} MB`;
+    $("left").textContent = seconds > 2 && speed > 0 ? inTime((of - done) / speed) : "";
+    $("once").textContent = up ? "What you say meanwhile is written when it is here." : "Only this first time. After that it opens at once, even without internet.";
+    return show("get");
+  }
+  show("talk");
+  if (!$("now").classList.contains("idle")) return;
+  if (!up || coming) hush($("now"), "One moment…");
   else quiet();
 }
 
+/** What is said while nobody speaks. */
+function quiet() {
+  const l = found && english.of(found);
+  const said = $("lines").childElementCount;
+  hush($("now"), !source ? (said ? "Stopped. What was said stays here until you close this page." : "Stopped.")
+    : said ? "Listening…"
+    : performance.now() - heardAt > 7000 ? "I hear nothing yet. If you are talking, check that the right microphone is on."
+    : speak !== "auto" ? `Ready. Say something in ${l}.`
+    : l ? `Ready. Say something in ${l}, or in any other language.` : "Ready. Say a few words in any language.");
+}
+setInterval(() => source && paint(), 1000);
+
 let starting = false;
-async function start(make) {
+async function start() {
   // a second click while the browser still asks for the microphone would open it twice
   if (starting) return;
-  starting = true;
   $("state").hidden = true;
   $("trouble").textContent = "";
   hold();
+  document.body.classList.add("live");
+  if (!speak) return chips(), labels(), show("ask");
+  starting = true;
+  let it;
   try {
-    const it = (source = await make().finally(() => (starting = false)));
-    node = {};
-    document.body.classList.add("live");
-    $("stop").focus();
-    $("stop").lastElementChild.textContent = "Stop";
-    $("stop").querySelector("use").setAttribute("href", "#square-icon");
-    waiting();
-    if (!ear) open();
-    const from = await ear.listen(it.stream);
-    if (source !== it) return;
-    meter((node = from));
+    it = source = await microphone().finally(() => (starting = false));
   } catch (e) {
-    fail(e);
+    return fail(e);
+  }
+  $("stop").lastElementChild.textContent = "Stop";
+  $("stop").querySelector("use").setAttribute("href", "#square-icon");
+  hush($("now"));
+  const me = ear ?? open();
+  paint();
+  $("stop").focus({ preventScroll: true });
+  try {
+    // what is said before it can hear is not for it: whoever waits talks to others
+    await me.ready;
+    if (source !== it || ear !== me) return;
+    [up, heardAt] = [true, performance.now()];
+    meter(await me.listen(it.stream));
+    paint();
+  } catch (e) {
+    if (ear !== me) return;
+    stop();
+    me.close();
+    ear = undefined;
+    hush($("now"));
+    console.warn(e);
+    $("stop").lastElementChild.textContent = "Try again";
+    $("trouble").textContent = `${found ? english.of(found) : "What it needs"} did not arrive. Check your connection, then try again. What came already is kept.`;
   }
 }
 
 function stop() {
   silk.hear();
   source?.end();
-  ear?.stop();
+  if (up) ear?.stop();
   source = undefined;
   $("stop").lastElementChild.textContent = "Talk again";
   $("stop").querySelector("use").setAttribute("href", "#mic-icon");
-  if (!coming) quiet();
+  show("talk");
+  quiet();
 }
 
+/** The browser gave no microphone. */
 function fail(e) {
-  silk.hear();
-  source?.end();
-  ear?.close();
-  ear = source = node = coming = undefined;
-  waits.clear();
   document.body.classList.remove("live");
+  delete document.body.dataset.step;
   $("state").hidden = false;
   $("state").textContent =
     e.name === "NotAllowedError" ? "The browser did not give the microphone. Allow it in the address bar, then press Start talking again."
@@ -223,6 +293,12 @@ function meter(from) {
   const all = new Uint8Array(a.frequencyBinCount), width = from.context.sampleRate / a.fftSize;
   // from 90 Hz to 7.2 kHz, each band as much wider than the one before as the ear hears it
   const edge = Array.from({ length: BANDS + 1 }, (_, i) => Math.round((90 * 80 ** (i / BANDS)) / width));
+  const wave = new Uint8Array(a.fftSize);
+  clearInterval(meter.every);
+  meter.every = setInterval(() => {
+    a.getByteTimeDomainData(wave);
+    if (wave.some((v) => Math.abs(v - 128) > 2)) heardAt = performance.now();
+  }, 250);
   silk.hear(() => {
     a.getByteFrequencyData(all);
     return edge.slice(1).map((to, i) => {
@@ -232,27 +308,78 @@ function meter(from) {
   });
 }
 
-$("go").onclick = () => start(microphone);
-$("stop").onclick = () => (source ? stop() : start(microphone));
-$("copy").onclick = async () => {
-  await navigator.clipboard.writeText(document.querySelector("pre").textContent);
-  $("copy").classList.add("done");
-  setTimeout(() => $("copy").classList.remove("done"), 1600);
-};
-$("hear").onchange = (e) => {
-  localStorage.nyxperHear = awaited = e.target.value;
-  ear?.hear(e.target.value);
-};
-$("read").onchange = (e) => {
-  localStorage.nyxperRead = e.target.value;
-  ear?.read(e.target.value);
-};
+$("go").onclick = start;
+$("stop").onclick = () => (source ? stop() : start());
+
+// ---- choosing
+
+const megabytes = (l) => (here(needs(l)) >= size(needs(l)) ? "On this device" : `${Math.round(size(needs(l)) / 1e6)} MB`);
+const language = (l, end) => ({ id: l, name: native.get(l), lang: l, more: english.of(l), end });
+const sorted = (list) => [...list].sort((a, b) => english.of(a).localeCompare(english.of(b)));
+function choose(l) {
+  localStorage.nyxperHear = speak = l;
+  if (!source) return start();
+  // the one that is heard now goes on until the other is here
+  if (l !== "auto") [coming, found] = [l === found ? undefined : l, l];
+  begin();
+  $("trouble").textContent = "";
+  ear.hear(l);
+  ear.read(reads());
+  paint();
+}
+/** The first question: a few languages this person may speak, and the way to all of them. */
+function chips() {
+  $("likely").replaceChildren(
+    ...[...new Set([...likely(), "en", "es", "ar", "de"])].slice(0, 4).map((l) => {
+      const b = document.createElement("button");
+      b.innerHTML = "<b></b><span></span>";
+      b.firstChild.textContent = native.get(l);
+      b.firstChild.lang = l;
+      b.lastChild.textContent = l === "en" ? megabytes(l) : `${english.of(l)}, ${megabytes(l).replace("On", "on")}`;
+      b.onclick = () => choose(l);
+      return b;
+    }),
+  );
+}
+const everything = () => [
+  { rows: [{ id: "auto", name: "Detect it for me", more: "from the first words" }] },
+  { title: "Probably yours", rows: likely().slice(0, 4).map((l) => language(l, megabytes(l))) },
+  { title: "All languages", rows: sorted(speaks).map((l) => language(l, megabytes(l))) },
+];
+for (const b of ["others", "hear"]) menu($(b), { label: "the language you speak", groups: everything, picked: () => speak, pick: choose });
+$("auto").onclick = () => choose("auto");
+menu($("read"), {
+  label: "the language to translate to",
+  groups: () => [
+    { rows: [{ id: "none", name: "Do not translate" }] },
+    { title: "Probably yours", rows: [...new Set(["en", ...likely()])].filter((l) => writes.includes(l)).slice(0, 4).map((l) => language(l)) },
+    { title: "All languages", rows: sorted(writes).map((l) => language(l)) },
+  ],
+  picked: reads,
+  pick(l) {
+    localStorage.nyxperRead = into = l;
+    ear?.read(l);
+    paint();
+  },
+});
+pops($("extra"), $("settings"));
+function labels() {
+  $("hear").children[0].textContent = speak !== "auto" ? "I speak" : found ? "I hear" : "Detecting";
+  $("hear").children[1].textContent = speak !== "auto" ? (native.get(speak) ?? "choose") : found ? native.get(found) : "language";
+  const none = $("read").toggleAttribute("data-none", reads() === "none");
+  $("read").children[0].textContent = none ? "" : "Translate to";
+  $("read").children[1].textContent = none ? "No translation" : native.get(reads());
+}
 $("names").onchange = (e) => {
   localStorage.nyxperNames = e.target.value;
   ear?.names(names());
 };
 $("all").onchange = (e) => document.body.classList.toggle("all", e.target.checked);
-
+$("copy").onclick = async () => {
+  await navigator.clipboard.writeText(document.querySelector("pre").textContent);
+  $("copy").classList.add("done");
+  setTimeout(() => $("copy").classList.remove("done"), 1600);
+};
 // ---- the recordings: what the engine wrote for each, at the moments it wrote it
 
 const tales = fetch("replay.json").then((r) => r.json());

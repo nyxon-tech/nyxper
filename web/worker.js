@@ -10,39 +10,78 @@ const BEFORE = RATE / 2;
 const SLIPS = ["fa", "en"];
 
 let wasm, vad, ask, port;
+/** When `wasm` and `vad` are here. */
+let base;
 /** The one language to hear, or the ones to choose between; neither: any. And the names to listen for. */
 let one, among, likely = [], names = [];
 
 // ---- models: from the cache, or once from the people who made them
 
-async function get(base, [path, size, hash], name) {
+/** Brings a file into `all` at `at`, from whichever of its homes gives it; `got` of it is here. A line that breaks, or
+ *  says nothing for 20 seconds, goes on where it stopped; it gives up when nothing more comes. */
+async function bring(homes, all, at, size, got, signal, tell) {
+  for (let tries = 0, last; got < size; tries++) {
+    if (tries === homes.length * 3) throw last;
+    const home = homes[tries % homes.length], before = got;
+    const line = new AbortController(), cut = () => line.abort();
+    signal?.throwIfAborted();
+    let silence = setTimeout(cut, 20000);
+    signal?.addEventListener("abort", cut);
+    try {
+      if (tries >= homes.length) await new Promise((r) => setTimeout(r, 1500));
+      const r = await fetch(home, { signal: line.signal, headers: got ? { Range: `bytes=${got}-` } : {} });
+      if (!r.ok) throw new Error(`${new URL(home).host} answered ${r.status}`);
+      if (r.status !== 206) got = 0;
+      for (const body = r.body.getReader(); ; ) {
+        const { done, value } = await body.read();
+        if (done || got + value.length > size) break;
+        all.set(value, at + got);
+        tell((got += value.length));
+        clearTimeout(silence);
+        silence = setTimeout(cut, 20000);
+      }
+      last = new Error("the connection broke");
+    } catch (e) {
+      last = e;
+    } finally {
+      clearTimeout(silence);
+      signal?.removeEventListener("abort", cut);
+    }
+    if (got > before) tries = -1;
+  }
+}
+
+/** A file is kept in pieces while it comes, so whoever closes the page half way does not begin again. */
+const PIECE = 4 << 20;
+
+async function get(base, [path, size, hash], name, signal) {
   const url = base + path;
+  const tell = (got) => postMessage({ loading: { name, file: path, got, of: size } });
   // both workers may want it at once: the second finds it in the cache
   const bytes = await navigator.locks.request(url, async () => {
     const cache = await caches.open("nyxper-2").catch(() => undefined);
     const kept = await cache?.match(url);
     if (kept) return new Uint8Array(await kept.arrayBuffer());
     const all = new Uint8Array(size);
-    let got = 0;
-    const parts = base === shelf.words ? Array.from({ length: Math.ceil(size / shelf.part) }, (_, i) => `${url}.${i}`) : [url];
-    for (const from of parts) {
-      let r = base === shelf.speech && (await fetch(shelf.near + path).catch(() => undefined));
-      if (!r?.ok) r = await fetch(from);
-      if (!r.ok) throw new Error(`${new URL(from).host} answered ${r.status}`);
-      for (const body = r.body.getReader(); ; ) {
-        const { done, value } = await body.read();
-        if (done || got + value.length > size) break;
-        all.set(value, got);
-        got += value.length;
-        postMessage({ loading: { name, got, of: size } });
-      }
-    }
+    const piece = (at) => `${url}?from=${at}`;
+    let saved = 0;
+    for (let p; (p = await cache?.match(piece(saved))); saved += PIECE) all.set(new Uint8Array(await p.arrayBuffer()), saved);
+    const had = saved;
+    const came = (got) => {
+      tell(got);
+      for (; got >= saved + PIECE; saved += PIECE) cache?.put(piece(saved), new Response(all.slice(saved, saved + PIECE))).catch(() => {});
+    };
+    if (base === shelf.speech) await bring([shelf.near + path, url], all, 0, size, had, signal, came);
+    else
+      for (let at = had - (had % shelf.part); at < size; at += shelf.part)
+        await bring([`${url}.${at / shelf.part}`], all, at, Math.min(shelf.part, size - at), Math.max(0, had - at), signal, (got) => came(at + got));
+    for (; saved >= 0; saved -= PIECE) cache?.delete(piece(saved)).catch(() => {});
     const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", all));
     if ([...sum].map((b) => b.toString(16).padStart(2, "0")).join("") !== hash) throw new Error(`${path} did not arrive whole`);
     await cache?.put(url, new Response(all)).catch(() => {});
     return all;
   });
-  postMessage({ loading: { name, got: size, of: size } });
+  tell(size);
   return path.endsWith(".gz") ? new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer()) : bytes;
 }
 
@@ -59,11 +98,19 @@ function few(most, make) {
   };
   return Object.assign(take, { has: (key) => kept.has(key) });
 }
+/** What ends a download that nobody waits for any more. */
+const ends = {};
 const pack = few(2, async (name) => {
-  const e = await openEar(wasm, await get(shelf.speech, [`${name}.tzf.gz`, ...shelf.packs[name]], name), vad, { finals: false });
+  const { signal } = (ends[name] = new AbortController());
+  const [bytes] = await Promise.all([get(shelf.speech, [`${name}.tzf.gz`, ...shelf.packs[name]], name, signal), base]);
+  const e = await openEar(wasm, bytes, vad, { finals: false });
   return Object.assign(e, { people: {}, names: [] });
 });
 const tongue = few(3, async (pair) => openTongue(wasm, ...(await Promise.all(shelf.tongues[pair].map((f) => get(shelf.words, f, pair))))));
+
+/** What tells the languages apart. Whoever says which one to hear does not need it. */
+let asking;
+const detector = () => (asking ??= Promise.all([get(shelf.speech, shelf.ask, "voice"), base]).then(([m]) => openAsk(wasm, m)).then((a) => (ask = a)).catch((e) => ((asking = undefined), Promise.reject(e))));
 
 // ---- which language
 
@@ -87,6 +134,7 @@ function strange(text, l) {
 
 /** The language of some speech, when it is sure enough, and never less sure than `least`. */
 function sure(x, least = 0) {
+  if (!ask) return;
   let top = ask.which(x).filter(([l]) => shelf.hears[l]);
   const ours = top.filter(([l]) => (among ?? likely).includes(l));
   const all = ours.reduce((a, [, p]) => a + p, 0);
@@ -126,24 +174,28 @@ function early(words) {
 async function turnTo(l, from) {
   if (l === (going ?? lang)) return;
   if (!going) [since, left] = [from, heard];
-  else since = Math.min(since, from);
+  else {
+    since = Math.min(since, from);
+    if (shelf.hears[going][0] !== shelf.hears[l][0]) ends[shelf.hears[going][0]]?.abort();
+  }
   going = l;
   const [name, code] = shelf.hears[l];
   if (!pack.has(name)) postMessage({ lang: l, here: false });
   const e = await pack(name).catch((e) => {
+    // somebody chose another meanwhile
+    if (going !== l) return;
     // it did not come: the ears that are here go on where they stopped
-    if (going === l) {
-      going = undefined;
-      if (ear) postMessage({ lang, here: true }), catchUp(left);
-    }
+    going = undefined;
+    if (ear) postMessage({ lang, here: true }), catchUp(left);
     throw e;
   });
-  if (going !== l) return;
+  if (!e || going !== l) return;
   // what the wrong ears made of it is forgotten
   if (ear?.openFor(me.who)) (ear.push(me.who, new Float32Array(), true), (next = undefined));
   [ear, lang, going] = [e, l, undefined];
   me = e.people[l] ??= { who: e.join(code), fed: 0 };
   postMessage({ lang, here: true });
+  port.postMessage({ soon: lang });
   catchUp(since);
 }
 
@@ -223,6 +275,15 @@ function way(from, to) {
 /** Whoever speaks the language of the readers is translated for the others who spoke. */
 const target = (l) => (l !== read ? read : spoken.find((s) => s !== read));
 
+/** What the first sentence in `l` will need is got before it is said. Who needs it later says so when it does not come. */
+let latest;
+function prepare(l = latest) {
+  latest = l;
+  const pairs = l && target(l) && way(l, target(l));
+  if (l) pack(shelf.hears[l][0]).catch(() => {});
+  for (const p of pairs || []) tongue(p).catch(() => {});
+}
+
 async function carry(text, pairs) {
   for (const p of pairs) text = (await tongue(p)).say(text);
   return text;
@@ -288,16 +349,12 @@ const jobs = {
     likely = ours;
     jobs.hear({ hear });
     read = r;
-    let model;
-    [wasm, vad, model] = await Promise.all([
-      fetch(new URL("nyxper.wasm", import.meta.url)).then((r) => r.arrayBuffer()),
-      get(shelf.speech, shelf.vad, "voice"),
-      get(shelf.speech, shelf.ask, "voice"),
-    ]);
-    ask = await openAsk(wasm, model);
+    base = Promise.all([fetch(new URL("nyxper.wasm", import.meta.url)).then((r) => r.arrayBuffer()), get(shelf.speech, shelf.vad, "voice")]).then((all) => ([wasm, vad] = all));
+    const asks = !one && detector();
+    if (asks) asks.catch(role === "live" && first ? fail : () => {});
     if (role === "desk") {
       port.onmessage = ({ data }) =>
-        (desk = desk
+        data.soon ? prepare(data.soon) : (desk = desk
           .then(() => (data.early ? hint(data) : data.doubt ? wrong(data) : settle(data)))
           .catch((e) => {
             fail(e);
@@ -311,8 +368,9 @@ const jobs = {
         else (busy = false), early(next);
       };
       if (one || first) await turnTo(one || first, 0);
-      else if (over) wonder(new Float32Array(1), true);
+      else if ((await asks, over)) wonder(new Float32Array(1), true);
     }
+    await base;
     postMessage({ ready: true });
   },
   sound({ x, last }) {
@@ -327,10 +385,12 @@ const jobs = {
   hear({ hear }) {
     one = shelf.hears[hear] && hear;
     among = Array.isArray(hear) ? hear : undefined;
-    if (one && ask) return turnTo(one, ear ? heard : going ? since : (began ?? heard));
+    if (!one && base) detector().catch(fail);
+    if (one && base) return turnTo(one, ear ? heard : going ? since : (began ?? heard));
   },
   read({ read: r }) {
     read = r;
+    prepare();
   },
   names({ names: n }) {
     names = n;
