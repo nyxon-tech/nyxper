@@ -98,7 +98,7 @@ It also starts from what is likely: the languages your browser is set to, and th
 
 ### Next to the original
 
-The recognition models are TinyASR's own and unchanged. Following one reading at a time, Nyxper wrote the same text as the original engine in 76 of 80 recordings, so its words are as good as TinyASR's and no better. What is new is around them: finding the language, translating, going back, taking out slips, telling noise from speech and cutting speech into sentences, all in 618 KB.
+The recognition models are TinyASR's own and unchanged. Following one reading at a time, Nyxper wrote the same text as the original engine in 76 of 80 recordings, so its words are as good as TinyASR's and no better. One thing is set right in Persian afterwards, in `nyxper.js`: the half-space of a plural (شرکتهای becomes شرکت‌های), which the model writes now one way and now the other. What is new is around them: finding the language, translating, going back, taking out slips, telling noise from speech and cutting speech into sentences, all in 618 KB.
 
 ## What is in Blood
 
