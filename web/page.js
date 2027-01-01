@@ -152,6 +152,8 @@ function open() {
       paint();
     },
     onloading: ({ file, got: n, of }) => {
+      // what was kept from before is not speed
+      if (n - (got.get(file) ?? 0) > 3e6) begin();
       got.set(file, Math.max(n, got.get(file) ?? 0));
       // the translation comes while somebody is already talking
       if (!file.endsWith(".gz") && of > 2e6) $("way").textContent = n < of ? `Translation ${Math.round((100 * n) / of)} %` : "";
