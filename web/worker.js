@@ -10,8 +10,8 @@ const BEFORE = RATE / 2;
 const SLIPS = ["fa", "en"];
 
 let wasm, vad, ask, port;
-/** The one language to hear, or the ones to choose between; neither: any. */
-let one, among;
+/** The one language to hear, or the ones to choose between; neither: any. And the names to listen for. */
+let one, among, names = [];
 
 // ---- models: from the cache, or once from the people who made them
 
@@ -58,10 +58,19 @@ function few(most, make) {
   };
   return Object.assign(take, { has: (key) => kept.has(key) });
 }
-const pack = few(2, async (name) => Object.assign(await openEar(wasm, await get(shelf.speech, [`${name}.tzf.gz`, ...shelf.packs[name]], name), vad, { finals: false }), { people: {} }));
+const pack = few(2, async (name) => {
+  const e = await openEar(wasm, await get(shelf.speech, [`${name}.tzf.gz`, ...shelf.packs[name]], name), vad, { finals: false });
+  return Object.assign(e, { people: {}, names: [] });
+});
 const tongue = few(3, async (pair) => openTongue(wasm, ...(await Promise.all(shelf.tongues[pair].map((f) => get(shelf.words, f, pair))))));
 
 // ---- which language
+
+/** Ears that believe what they hear this little may be hearing another language: then somebody else is asked. Persian,
+ *  on the telephone too, stays above it in Persian ears; 65 other languages do not. */
+const DOUBT = -0.17;
+/** How much more the ears of the other language have to believe it. */
+const MORE = 0.05;
 
 /** The language of some speech, when it is sure enough. */
 function sure(x) {
@@ -155,15 +164,16 @@ function push(x, last = false, end = heard) {
   }
 }
 
-/** How many seconds into an utterance to ask whether it is still the same language. */
-const DOUBTS = [1.2, 2, 3, 4.5, 7];
+/** How many seconds into an utterance to look whether the ears believe it. */
+const LOOKS = [1.5, 2.5, 4, 7];
 function doubt() {
   const open = ear.openFor(me.who);
   if (!open) return void (asked = 0);
-  if (asked >= DOUBTS.length || open < BEFORE + DOUBTS[asked] * RATE) return;
+  if (asked >= LOOKS.length || open < BEFORE + LOOKS[asked] * RATE) return;
   asked++;
-  const l = sure(cut(heard - open + BEFORE / 2, heard));
-  if (l) turnTo(l, heard - open).catch(fail);
+  if (ear.sure(me.who) >= DOUBT) return;
+  const x = cut(heard - open + BEFORE / 2, heard);
+  port.postMessage({ doubt: x, lang }, [x.buffer]);
 }
 
 let quiet = 1, loud = 0, began;
@@ -202,16 +212,25 @@ async function carry(text, pairs) {
   return text;
 }
 
-async function settle({ id, lang, text, x }) {
-  if (!one && x.length > RATE) {
-    const l = sure(x.subarray(0, 10 * RATE));
-    if (l && l !== lang) port.postMessage({ turn: (lang = l) });
-  }
-  const [name, code] = shelf.hears[lang];
+/** Hears a finished utterance with the ears of `l`. */
+async function hear(l, x, id) {
+  const [name, code] = shelf.hears[l];
   const e = await pack(name);
-  const { text: raw, again } = e.hear(x, code, id);
+  if (e.names !== names) e.expect((e.names = names));
+  return { e, lang: l, ...e.hear(x, code, id) };
+}
+
+async function settle({ id, lang, x }) {
+  let it = await hear(lang, x, id);
+  if (!one && it.sure < DOUBT && x.length > BEFORE + RATE) {
+    const l = sure(x.subarray(BEFORE / 2, 10 * RATE));
+    const its = l && l !== lang && (await hear(l, x, id));
+    if (its?.text && its.sure > it.sure + MORE) port.postMessage({ turn: (it = its).lang });
+  }
+  const { e, text: raw, again } = it;
+  lang = it.lang;
   spoken = [lang, ...spoken.filter((s) => s !== lang)];
-  await tell(e, { id, lang, raw: raw || text });
+  await tell(e, { id, lang, raw });
   // an earlier line with a word in it that only now became clear
   for (const old of again) await tell(e, { id: old.id, lang, raw: old.text, again: true });
 }
@@ -228,6 +247,12 @@ async function tell(e, line) {
   postMessage({ line: { ...line, into, other } });
 }
 
+/** The live ears do not believe what they hear. */
+function wrong({ doubt: x, lang }) {
+  const l = !one && sure(x);
+  if (l && l !== lang) port.postMessage({ turn: l });
+}
+
 async function hint({ early: text, lang }) {
   const pairs = target(lang) && way(lang, target(lang));
   // a model that is still coming is waited for by the sentence, not by every few words of it
@@ -240,8 +265,9 @@ const fail = (e) => postMessage({ error: String(e.message ?? e) });
 let desk = Promise.resolve();
 
 const jobs = {
-  async open({ role, hear, first, read: r, port: p }) {
+  async open({ role, hear, first, read: r, names: n, port: p }) {
     port = p;
+    names = n;
     jobs.hear({ hear });
     read = r;
     let model;
@@ -254,7 +280,7 @@ const jobs = {
     if (role === "desk") {
       port.onmessage = ({ data }) =>
         (desk = desk
-          .then(() => (data.early ? hint(data) : settle(data)))
+          .then(() => (data.early ? hint(data) : data.doubt ? wrong(data) : settle(data)))
           .catch((e) => {
             fail(e);
             // a second hearing was not possible: the live words stand
@@ -287,6 +313,9 @@ const jobs = {
   },
   read({ read: r }) {
     read = r;
+  },
+  names({ names: n }) {
+    names = n;
   },
 };
 

@@ -4,6 +4,8 @@ What Nyxper made of recordings from [FLEURS](https://huggingface.co/datasets/goo
 
 Read these numbers as a rough guide. There are only 6 or 12 recordings for a language, so one bad recording moves a row by several points, and people in a real meeting are harder to understand than people who read. Nothing is said about WER where words are not separated by spaces.
 
+These were scored when Nyxper still followed one reading of a sentence at a time; it follows four now, which helped Persian a little and left English where it was.
+
 | Language | Code | WER % | CER % | Recordings | Into English | From English | MB |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Afrikaans | `af` | 9.5 | 3.0 | 6 | yes | yes | 38 |

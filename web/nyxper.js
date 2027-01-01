@@ -58,15 +58,23 @@ export async function openEar(wasm, model, vad, { finals = true } = {}) {
           return { from: +from, to: +to, text };
         });
     },
-    /** Hears up to 30 s once more as a whole: slower and more exact. `again` has earlier calls, by their `id`, whose
-     *  text this one made clearer. */
+    /** Hears up to 30 s once more as a whole: slower and more exact. `sure`: 0 at most, far below it for noise or another
+     *  language. `again` has earlier calls, by their `id`, whose text this one made clearer. */
     hear(x, lang = "", id = 0) {
       const b = write.encode(lang);
-      const [text, ...rest] = fetchText(lend([b, x], (l, p) => e.nyxper_hear(room, id, l, b.length, p, x.length)) >>> 0, e.nyxper_read, room).split("\n");
-      return { text, again: rest.map((l) => ({ id: parseInt(l), text: l.slice(l.indexOf("\t") + 1) })) };
+      const [line, ...rest] = fetchText(lend([b, x], (l, p) => e.nyxper_hear(room, id, l, b.length, p, x.length)) >>> 0, e.nyxper_read, room).split("\n");
+      const [sure, text] = line.split("\t");
+      return { text, sure: sure / 1000, again: rest.map((l) => ({ id: parseInt(l), text: l.slice(l.indexOf("\t") + 1) })) };
+    },
+    /** Names and terms to listen for. They count in the second hearing, `hear` or `finals`. */
+    expect(words) {
+      const b = write.encode(words.join("\n"));
+      lend([b], (p) => e.nyxper_expect(room, p, b.length));
     },
     /** How many samples ago the utterance that `who` is in began; 0 when they are silent. */
     openFor: (who) => e.nyxper_open_for(room, who) >>> 0,
+    /** How sure the words of that utterance are, as in `hear`. */
+    sure: (who) => e.nyxper_sure(room, who) / 1000,
     /** A Persian or English sentence without what its speaker took back. */
     mend(text) {
       const b = write.encode(text);

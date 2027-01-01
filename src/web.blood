@@ -63,8 +63,15 @@ pub fn open_for(room: u64, who: u32) -> u32 {
     std.hot.with_box<Room, u32>(room) { r => if who.to_u64() < r.who.len() { r.who[who.to_u64()].open().to_u32() } else { 0 } }
 }
 
-/// Hears up to 30 s of `lang` once more, as a whole; `id` is a number of your own. A line with the text, then one for
-/// every earlier call whose text is better understood now: its number, a tab, the new text.
+/// How sure the words of the utterance that `who` is in are, in thousandths of a natural logarithm: about -50 for clear
+/// speech, below -300 for noise or another language.
+@export("nyxper_sure")
+pub fn sure(room: u64, who: u32) -> i32 {
+    std.hot.with_box<Room, i32>(room) { r => if who.to_u64() < r.who.len() { (r.who[who.to_u64()].sure() * 1000.0).to_i32() } else { 0 } }
+}
+
+/// Hears up to 30 s of `lang` once more, as a whole (nothing when it is no speech); `id` is a number of your own. A line with how
+/// sure it is, in thousandths of a natural logarithm, a tab and the text, then one for every earlier call whose text is better understood now: its number, a tab, the new text.
 @export("nyxper_hear")
 pub fn hear_again(room: u64, id: u32, lang: [u8], x: [f32]) -> u32 {
     std.hot.with_box_mut<Room, u32>(room) { mut r =>
@@ -73,13 +80,24 @@ pub fn hear_again(room: u64, id: u32, lang: [u8], x: [f32]) -> u32 {
         r.out = match r.m.lang(std.text.from_utf8_lossy(lang)) {
             .Some(l) => {
                 let again: Vec<(u32, str)> = []
-                let all = r.past.hear(r.m, mut r.w[0], l, id, x[0..n], mut again)
+                let (all, sure) = r.past.hear(r.m, mut r.w[0], l, id, x[0..n], r.v.voice(x[0..n], r.m.on, r.m.off), mut again)
+                all = "${(sure * 1000.0).to_i32()}\t$all"
                 for (k, text) in again { all = "$all\n$k\t$text" }
                 std.bytes.of_str(all)
             }
             .None => []
         }
         r.out.len().to_u32()
+    }
+}
+
+/// Names and terms to listen for, one on a line; they count when an utterance is heard as a whole.
+@export("nyxper_expect")
+pub fn expect(room: u64, words: [u8]) -> u32 {
+    std.hot.with_box_mut<Room, u32>(room) { mut r =>
+        if r.w.len() == 0 { r.w.push(Whole.new(r.m)) }
+        r.w[0].expect(r.m, std.text.from_utf8_lossy(words).lines())
+        0
     }
 }
 

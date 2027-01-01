@@ -8,7 +8,7 @@
 
 **Live captions and translation for online meetings, in 74 languages, inside a browser tab.** You talk; the words appear while you are still talking, in your language and in the reader's. Nyxper works out by itself which language it is. There is no server, no account and no key, and no sound leaves the device.
 
-The engine is written from scratch in [Blood](https://github.com/anomalyco/blood). It comes to 584 KB of WebAssembly (221 KB gzipped) with no other library in it, and it runs the speech models of Telegram's [TinyASR](https://github.com/dkaraush/tinyasr) and the translation models of Firefox.
+The engine is written from scratch in [Blood](https://github.com/anomalyco/blood). It comes to 618 KB of WebAssembly (233 KB gzipped) with no other library in it, and it runs the speech models of Telegram's [TinyASR](https://github.com/dkaraush/tinyasr) and the translation models of Firefox.
 
 <p align="center">
   <img src="./docs/live.webp" width="100%" alt="A recording of the page: somebody speaks Persian and then German; the words come up as they are said and the English translation follows under them.">
@@ -16,10 +16,12 @@ The engine is written from scratch in [Blood](https://github.com/anomalyco/blood
 
 ## What it does
 
-- **Writes while you talk.** Six updates a second. One takes about 40 ms of work in Chrome on a laptop and 11 ms outside it, on one core.
+- **Writes while you talk.** Six updates a second. One takes about 40 ms of work in Chrome on a laptop and 9 ms outside it, on one core.
 - **Knows the language.** Nobody has to choose it, and changing it in the middle of a meeting is fine.
 - **Translates.** 51 languages into English and out of it, and from one to another through English.
 - **Goes back and corrects itself.** A word that was hard to hear is often said again. When it is heard well the second time, Nyxper listens to the earlier sentence once more at that one place and corrects it, but only when the sound agrees.
+- **Listens for your names.** Give it the names and terms of the meeting or the course, and it writes them as you did.
+- **Keeps quiet when nobody speaks.** Coughs, hums and mouth noises are not turned into words.
 - **Takes out slips**, in English and Persian. "On Tuesday, no sorry, on Wednesday" becomes "on Wednesday". "I I I think" becomes "I think". What was taken back can still be shown.
 - **Works offline**, page and all, for the languages you have used. A language is 30 to 40 MB, fetched the first time it is heard.
 
@@ -32,6 +34,7 @@ import { captions } from "./captions.js";
 
 const mine = captions({
   read: "en",                                               // what the readers understand
+  names: ["Nyxon", "Fourier"],                              // what will be said, as it should be written
   onwords: ({ words }) => show(words),                      // may still change
   online: ({ id, clean, other }) => send(id, clean, other), // settled, with its translation
 });
@@ -49,9 +52,10 @@ Everything here was measured with this code on one laptop (Intel i5-12450H, one 
 
 | Test | WER | CER |
 | --- | --- | --- |
-| Persian, read aloud (FLEURS, 157 recordings) | 7.1 % | 2.5 % |
-| Persian, spontaneous, over the phone (40 recordings, 46 minutes) | 14.8 % | 5.7 % |
-| English, read aloud (FLEURS, 80 recordings) | 9.5 % | 5.0 % |
+| Persian, read aloud (FLEURS, 157 recordings) | 6.6 % | 2.3 % |
+| Persian, spontaneous, over the phone (40 recordings, 46 minutes) | 14.8 % | 6.0 % |
+| Persian, read aloud, with noise nearly as loud as the voice (100 recordings, 0 to 6 dB) | 11.4 % | 4.6 % |
+| English, read aloud (FLEURS, 80 recordings) | 9.5 % | 4.7 % |
 
 The makers of the [phone recordings](https://huggingface.co/datasets/shenasa/persian-colloquial-spontaneous-test) publish 34 to 40 % WER for whisper-large-v3-turbo on them. Their scoring is not identical to ours, so take it as a direction and not as a ranking.
 
@@ -61,9 +65,9 @@ The makers of the [phone recordings](https://huggingface.co/datasets/shenasa/per
 
 | | |
 | --- | --- |
-| One update of the live words, median and 95th percentile | 11 and 20 ms |
+| One update of the live words, median and 95th percentile | 9 and 18 ms |
 | The same in Chrome, while it also translates | 29 to 48, and 53 to 81 ms |
-| Hearing a finished sentence once more, for each second of it | 76 ms |
+| Hearing a finished sentence once more, for each second of it | 80 ms |
 | Telling the language, from 4 seconds of speech | 77 ms |
 | Memory: one speaker, outside a browser | about 110 MB |
 | Memory: the page, with one language and its translation | about 300 MB |
@@ -72,11 +76,19 @@ These numbers are work, not delay. A word also has to be heard before it can be 
 
 ### Telling the language
 
-360 recordings in 30 languages, choosing among everything it knows: right in 46 % after one second, 69 % after two and 89 % after four. That is why it waits until it is fairly sure, and changes its mind when it learns better. If a meeting only has two languages, say so (`hear: ["fa", "en"]`) and it has less to be wrong about.
+360 recordings in 30 languages, choosing among everything it knows: right in 46 % after one second, 69 % after two and 89 % after four. So Nyxper does not ask all the time. It stays with the language it is hearing, and only when the speech model itself doubts what it writes does it ask which language this is. That doubt is a good sign: with two recordings in each of 68 languages played to the Persian model, it was sure of Persian, of Tajik, which is close to it, and of English, which it also learnt, and unsure of every other. A finished sentence changes the language only when the other model believes it more. If a meeting only has two languages, say so (`hear: ["fa", "en"]`) and it has less to be wrong about.
+
+### Noise
+
+470 recordings of people imitating sounds with their mouths, from [Fine-grained Vocal Imitation Set](https://zenodo.org/records/3538534), which hold no words: 45 became a line of text before there was a rule for it, and 11 do now, most of them syllables like "baba". None of the 157 read sentences is lost to the rule.
+
+### Names
+
+26 of the Persian recordings hold 29 rare names and terms. Without help 9 of them were written right; with a list of 101 words, 77 of which nobody said, 21 were. None of the 77 was written where it was not said, in these recordings or in 85 others.
 
 ### Going back
 
-60 sentences in 12 languages were played with loud noise over them and then without it. 33 of the 120 lines changed: 27 got better, 4 had as many mistakes as before, 2 got worse. In 100 Persian sentences that have nothing to do with each other 4 lines changed: 2 got better and none got worse.
+60 sentences in 12 languages were played with loud noise over them and then without it. 30 of the 120 lines changed: 26 got better, 3 had as many mistakes as before, 1 got worse. In 100 Persian sentences that have nothing to do with each other 1 line changed, with as many mistakes as before.
 
 ### Slips
 
@@ -84,11 +96,11 @@ These numbers are work, not delay. A word also has to be heard before it can be 
 
 ### Next to the original
 
-The recognition models are TinyASR's own and unchanged. On 80 recordings Nyxper wrote the same text as the original engine in 76, so its words are as good as TinyASR's and no better. What is new is around them: finding the language, translating, going back, taking out slips and cutting speech into sentences, all in 584 KB.
+The recognition models are TinyASR's own and unchanged. Following one reading at a time, Nyxper wrote the same text as the original engine in 76 of 80 recordings, so its words are as good as TinyASR's and no better. What is new is around them: finding the language, translating, going back, taking out slips, telling noise from speech and cutting speech into sentences, all in 618 KB.
 
 ## What is in Blood
 
-All of the engine: about 4,100 lines in [`src/`](./src), and no dependency.
+All of the engine: about 4,400 lines in [`src/`](./src), and no dependency.
 
 | File | What it is |
 | --- | --- |
@@ -96,6 +108,7 @@ All of the engine: about 4,100 lines in [`src/`](./src), and no dependency.
 | `fbank`, `front`, `enc`, `zip`, `dec` | sound to words: features, front end, both kinds of encoder that TinyASR has, transducer |
 | `lid` | which language |
 | `ears`, `vad`, `turn` | one speaker live: chunks, voice detection, where a sentence ends |
+| `beam` | several readings of a finished sentence side by side, and the names to listen for |
 | `past` | going back to what was misheard |
 | `mend`, `known` | slips |
 | `mt` | Marian translation models as Firefox has them |
@@ -106,7 +119,8 @@ The page around it is plain JavaScript with no framework and no build step.
 ## What it does not do
 
 - It does not tell people apart who share one microphone.
-- Names and rare terms are its commonest mistakes, and there is no list of words to give it yet.
+- Names and rare terms are its commonest mistakes unless you give them to it, and the list counts when a sentence is settled, not in the live words.
+- A sound that is nearly a syllable can still become a word.
 - The translation models are small and take words literally at times. The translation of half a sentence is a guess until the sentence is over.
 - Slips are taken out in English and Persian only.
 - Going back needs words with spaces between them, so it does nothing in Chinese, Japanese or Thai.

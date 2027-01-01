@@ -115,9 +115,12 @@ pub fn Stream.reset(mut s: Stream, m: Model) {
 }
 
 /// The room a whole utterance needs; one serves any number of speakers.
-pub struct Whole { fb: Fbank, front: FrontState, enc: EncState, rows: Vec<f32> }
+pub struct Whole { fb: Fbank, front: FrontState, enc: EncState, rows: Vec<f32>, pub wide: u64, words: Vec<Hints> }
 
-pub fn Whole.new(m: Model) -> Whole { Whole { fb: Fbank.new(), front: FrontState.new(0), enc: EncState.new(m.enc, 0, LONGEST), rows: [] } }
+pub fn Whole.new(m: Model) -> Whole { Whole { fb: Fbank.new(), front: FrontState.new(0), enc: EncState.new(m.enc, 0, LONGEST), rows: [], wide: READINGS, words: Vec.from_fn(m.langs.len()) { _ => Hints { at: [Place { next: [], letters: 0.0, open: 0.0 }] } } } }
+
+/// Names and terms to listen for from now on.
+pub fn Whole.expect(mut w: Whole, m: Model, words: [str]) { w.words = Vec.from_fn(m.langs.len()) { l => Hints.new(m.dec.foreign[l], m.pieces, words) } }
 
 /// Hears up to 30 s at once, every frame with all the others in view: slower, and as right as the model gets.
 pub fn Whole.hear(mut w: Whole, m: Model, lang: u64, x: [f32]) -> Vec<Token> requires x.len() <= 480000 && lang < m.langs.len() {
@@ -139,7 +142,10 @@ pub fn Whole.hear(mut w: Whole, m: Model, lang: u64, x: [f32]) -> Vec<Token> req
     m.enc.step(mut w.enc, mut w.rows.view_of_mut(), n, true)
     let d = DecState.new(m.dec, lang)
     m.dec.greedy(mut d, w.rows, (n + 1) / 2, mut out)
-    out
+    if w.wide < 2 { return out }
+    let best = m.dec.search(lang, d.enc, (n + 1) / 2, w.wide, w.words[lang])
+    // where speech is cut off, writing nothing can look likelier than any one spelling
+    if best.len() * 2 < out.len() { out } else { best }
 }
 
 pub fn Model.text(m: Model, tokens: [Token]) -> str {

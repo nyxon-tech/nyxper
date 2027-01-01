@@ -17,6 +17,9 @@ $("read").append(...sorted(writes).map(option));
 $("hear").value = known(localStorage.nyxperHear, speaks) ?? "auto";
 $("read").value = known(localStorage.nyxperRead, writes) ?? known(mine[0], writes) ?? "en";
 
+$("names").value = localStorage.nyxperNames ?? "";
+const names = () => $("names").value.split(/[,،;؛\n]/).map((n) => n.trim()).filter(Boolean);
+
 // ---- a line of the transcript, and the words that may still change
 
 function row(list, { id, lang, raw, clean, into, other, again }) {
@@ -89,6 +92,7 @@ function open() {
     hear: one ?? "auto",
     first: awaited,
     read: $("read").value,
+    names: names(),
     onwords: ({ words, lang, ms }) => {
       live($("now"), words, lang);
       times.push(ms);
@@ -243,6 +247,10 @@ $("hear").onchange = (e) => {
 $("read").onchange = (e) => {
   localStorage.nyxperRead = e.target.value;
   ear?.read(e.target.value);
+};
+$("names").onchange = (e) => {
+  localStorage.nyxperNames = e.target.value;
+  ear?.names(names());
 };
 $("all").onchange = (e) => document.body.classList.toggle("all", e.target.checked);
 

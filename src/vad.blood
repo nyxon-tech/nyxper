@@ -56,6 +56,24 @@ pub fn Vad.read(b: [u8]) -> Vad fails { BadModel } {
     }
 }
 
+/// The mean probability from the first step that is speech to the last one, in a quiet microphone as in a loud one.
+pub fn Vad.voice(m: Vad, x: [f32], on: f32, off: f32) -> f32 {
+    let s = VadState.new()
+    let (all, n, voiced, open): (f32, f32, f32, bool) = (0.0, 0.0, 0.0, false)
+    let loud: f32 = 0.0
+    for i in 0..x.len() / VAD_STEP { loud = loud.max(power(x[i * VAD_STEP..(i + 1) * VAD_STEP])) }
+    let gain = (USUAL / loud.sqrt().max(FAINT)).max(1.0)
+    for i in 0..x.len() / VAD_STEP {
+        let p = m.step(mut s, louder(x[i * VAD_STEP..(i + 1) * VAD_STEP], gain))
+        open = p > on || (open && p > off)
+        if !open && n == 0.0 { continue }
+        all += p
+        n += 1.0
+        if open { voiced = all / n }
+    }
+    voiced
+}
+
 /// The probability for the next 512 samples.
 pub fn Vad.step(m: Vad, mut s: VadState, x: [f32]) -> f32 requires x.len() == 512 {
     let a = s.past.clone()

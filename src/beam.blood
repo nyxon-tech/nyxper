@@ -1,0 +1,234 @@
+/// Several readings of a finished utterance side by side, where the greedy search of `dec.blood` follows one. A word
+/// that looked unlikely at first can still win once the words after it are heard.
+namespace nyxper
+
+/// Readings kept at every frame, and how much less likely than the best one may be to be kept.
+pub const READINGS: u64 = 4
+const APART: f32 = 9.0
+
+/// One reading up to some frame. `late`: the decoder has not been told its last piece yet, which is saved for the
+/// readings that stay. `place`: how far it is in an expected word.
+/// `score` is of every way to these words, `alone` of this one.
+struct Way { d: DecState, score: f32, tokens: Vec<Token>, late: bool, place: u64, alone: f32 }
+
+/// The logarithm of the sum of two numbers given as logarithms.
+priv fn both(a: f32, b: f32) -> f32 {
+    let (hi, lo) = if a > b { (a, b) } else { (b, a) }
+    hi + fast_ln(1.0 + fast_exp((lo - hi).max(-60.0)))
+}
+
+priv fn same(a: [Token], b: [Token]) -> bool {
+    if a.len() != b.len() { return false }
+    // two readings differ near their ends, if at all
+    for k in 1..a.len() + 1 { if a[a.len() - k].id != b[b.len() - k].id { return false } }
+    true
+}
+
+/// Two ways to the same words are one reading, as likely as both together. It goes on as the likelier of the two: the
+/// other may have put a piece where hardly anything was heard, and would look unsure of it.
+priv fn meet(mut all: Vec<Way>, move w: Way) {
+    for i in 0..all.len() {
+        if same(all[i].tokens, w.tokens) {
+            let (sum, better) = (both(all[i].score, w.score), w.alone > all[i].alone)
+            if better { all[i] = w.clone() }
+            all[i].score = sum
+            return
+        }
+    }
+    all.push(move w)
+}
+
+/// Keeps the `n` largest of what it was given, the largest first.
+priv fn keep(mut top: Vec<(f32, u64)>, n: u64, score: f32, what: u64) {
+    if top.len() == n {
+        if score <= top[n - 1].0 { return }
+        top[n - 1] = (score, what)
+    } else { top.push((score, what)) }
+    let i = top.len() - 1
+    while i > 0 && top[i].0 > top[i - 1].0 {
+        let x = top[i]
+        top[i] = top[i - 1]
+        top[i - 1] = x
+        i -= 1
+    }
+}
+
+test "the largest stay, in order" {
+    let top: Vec<(f32, u64)> = []
+    let x: [f32; 6] = [-3.0, -1.0, -5.0, -0.5, -2.0, -9.0]
+    for i in 0..6 { keep(mut top, 3, x[i], i) }
+    assert top.len() == 3 && top[0].1 == 3 && top[1].1 == 1 && top[2].1 == 4
+}
+
+/// Words somebody expects to hear: names, the terms of a course. Every letter of one that a reading has is worth this
+/// much; it is taken back when the word is left before its end.
+const LETTER: f32 = 0.7
+
+/// A place in those words: the pieces that go on from there with the place they lead to, the letters so far, and
+/// those of them that are not yet a whole word.
+struct Place { next: Vec<(u32, u64)>, letters: f32, open: f32 }
+
+/// Place 0 is the beginning of every word. It does not matter into which pieces the network cuts one.
+pub struct Hints { at: Vec<Place> }
+
+priv struct Letter { next: Vec<(u8, u64)>, letters: f32, open: f32, whole: bool }
+
+priv fn onward(all: [Letter], from: u64, b: [u8]) -> Option<u64> {
+    let here = from
+    for c in b {
+        let to: Option<u64> = .None
+        for (x, k) in all[here].next { if x == c { to = .Some(k) } }
+        match to {
+            .Some(k) => here = k
+            .None => return .None
+        }
+    }
+    .Some(here)
+}
+
+/// `foreign`: below zero for the pieces the language does not use.
+pub fn Hints.new(foreign: [f32], pieces: [str], words: [str]) -> Hints requires foreign.len() == pieces.len() {
+    let all: Vec<Letter> = [Letter { next: [], letters: 0.0, open: 0.0, whole: false }]
+    for w in words {
+        let b = std.bytes.of_str("▁${w.trim().replace("ي", "ی").replace("ك", "ک").replace(" ", "▁")}")
+        if b.len() < 7 { continue }
+        let here: u64 = 0
+        for i in 0..b.len() {
+            match onward(all, here, b[i..i + 1]) {
+                .Some(k) => here = k
+                .None => {
+                    // bytes after the first of a letter, and the mark of a new word, count for nothing
+                    let more: f32 = if b[i] & 0xc0 == 0x80 || b[i] == 0xe2 { 0.0 } else { 1.0 }
+                    let (letters, open) = (all[here].letters + more, (if all[here].whole { 0.0 } else { all[here].open }) + more)
+                    all.push(Letter { next: [], letters, open, whole: false })
+                    let to = all.len() - 1
+                    all[here].next.push((b[i], to))
+                    here = to
+                }
+            }
+        }
+        all[here].whole = true
+    }
+    let spelt: Vec<Vec<u8>> = []
+    for p in pieces { spelt.push(std.bytes.of_str(p)) }
+    // from letters to pieces, as far as pieces lead
+    let found: Vec<u64> = [0]
+    let at: Vec<Place> = []
+    let i: u64 = 0
+    while i < found.len() {
+        let from = found[i]
+        let next: Vec<(u32, u64)> = []
+        for id in 1..pieces.len() {
+            if spelt[id].len() == 0 || foreign[id] < 0.0 { continue }
+            if onward(all, from, spelt[id]) is .Some(to) {
+                let k: u64 = 0
+                while k < found.len() && found[k] != to { k += 1 }
+                if k == found.len() { found.push(to) }
+                next.push((id.to_u32(), k))
+            }
+        }
+        at.push(Place { next, letters: all[from].letters, open: if all[from].whole { 0.0 } else { all[from].open } })
+        i += 1
+    }
+    Hints { at }
+}
+
+/// What the expected words add to every piece for a reading at `place`.
+priv fn Hints.lean(h: Hints, place: u64, mut logits: [f32]) {
+    let here = h.at[place]
+    if here.open > 0.0 { for i in 1..logits.len() { logits[i] = logits[i] - here.open * LETTER } }
+    for (id, to) in h.at[0].next { logits[id.to_u64()] = logits[id.to_u64()] + h.at[to].letters * LETTER }
+    if place == 0 { return }
+    for (id, to) in here.next {
+        let begun: f32 = 0.0
+        for (k, first) in h.at[0].next { if k == id { begun = h.at[first].letters } }
+        logits[id.to_u64()] = logits[id.to_u64()] + (h.at[to].letters - here.letters + here.open - begun) * LETTER
+    }
+}
+
+priv fn Hints.step(h: Hints, place: u64, id: u64) -> u64 {
+    for (k, to) in h.at[place].next { if k.to_u64() == id { return to } }
+    for (k, to) in h.at[0].next { if k.to_u64() == id { return to } }
+    0
+}
+
+test "an expected word is worth its letters, however it is cut, and nothing when left half way" {
+    let pieces: [str; 7] = ["", "▁ni", "▁n", "i", "ka", "▁", "s"]
+    let none: [f32; 7] = [0.0; 7]
+    let words: [str; 1] = ["nika"]
+    let h = Hints.new(none, pieces, words)
+    let ways: [([u64; 4], f32); 4] = [([1, 4, 6, 6], 4.0), ([2, 3, 4, 6], 4.0), ([1, 6, 6, 6], 0.0), ([1, 1, 4, 5], 4.0)]
+    for (ids, letters) in ways {
+        let sum: f32 = 0.0
+        let place: u64 = 0
+        for id in ids {
+            let x: [f32; 7] = [0.0; 7]
+            h.lean(place, mut x)
+            sum += x[id]
+            place = h.step(place, id)
+        }
+        assert (sum - h.at[place].open * LETTER - letters * LETTER).abs() < 0.001
+    }
+}
+
+/// The likeliest text of `t` frames that `sound`, the encoder's output behind `from_enc`, allows.
+pub fn Decoder.search(m: Decoder, lang: u64, sound: [f32], t: u64, wide: u64, hints: Hints) -> Vec<Token> requires sound.len() >= t * E && wide > 0 {
+    let timed = m.durations is .Some(_)
+    let logits: Vec<f32> = Vec.filled(m.vocab, 0.0)
+    let long: Vec<f32> = Vec.filled(5, 0.0)
+    // who goes on at each frame; the last place is the end
+    let at: Vec<Vec<Way>> = Vec.from_fn(t + 1) { _ => [] }
+    at[0].push(Way { d: DecState.new(m, lang), score: 0.0, tokens: [], late: false, place: 0, alone: 0.0 })
+    for i in 0..t {
+        let now = at[i].clone()
+        at[i].clear()
+        for _ in 0..(if timed { STUCK } else { CROWDED }) + 1 {
+            let order: Vec<(f32, u64)> = []
+            for k in 0..now.len() { keep(mut order, wide, now[k].score, k) }
+            let stay: Vec<Way> = []
+            for (score, k) in order {
+                if score < order[0].0 - APART { break }
+                if now[k].late {
+                    let last = now[k].tokens[now[k].tokens.len() - 1].id.to_u64()
+                    m.take(mut now[k].d, last)
+                    now[k].late = false
+                }
+                m.join(now[k].d, sound[i * E..(i + 1) * E], mut logits, mut long)
+                let all = sum_of(logits)
+                let time = if timed { sum_of(long) } else { 0.0 }
+                let lean = logits.clone()
+                hints.lean(now[k].place, mut lean.view_of_mut())
+                let top: Vec<(f32, u64)> = []
+                for id in 0..m.vocab { keep(mut top, wide, lean[id], id) }
+                let next: Vec<(f32, u64)> = []
+                for (v, id) in top {
+                    if timed {
+                        for s in (if id == 0 { 1u64 } else { 0u64 })..5 { keep(mut next, wide, v - all + long[s] - time, id * 8 + s) }
+                    } else { keep(mut next, wide, v - all, id * 8 + (if id == 0 { 1 } else { 0 })) }
+                }
+                for (gain, what) in next {
+                    let (id, s) = (what / 8, what % 8)
+                    let w = now[k].clone()
+                    w.score = score + gain
+                    w.alone += gain
+                    if id != 0 {
+                        w.tokens.push(Token { id: id.to_u32(), frame: i.to_u32(), sure: logits[id] - all })
+                        w.late = true
+                        w.place = hints.step(w.place, id)
+                    }
+                    if s == 0 { meet(mut stay, move w) } else { meet(mut at[if i + s < t { i + s } else { t }], move w) }
+                }
+            }
+            now = stay
+            if now.len() == 0 { break }
+        }
+        // still on this frame after that many pieces: on to the next one
+        for w in now { meet(mut at[i + 1], w.clone()) }
+    }
+    let best: u64 = 0
+    for k in 0..at[t].len() {
+        at[t][k].score = at[t][k].score - hints.at[at[t][k].place].open * LETTER
+        if at[t][k].score > at[t][best].score { best = k }
+    }
+    if at[t].len() == 0 { [] } else { at[t][best].tokens.clone() }
+}

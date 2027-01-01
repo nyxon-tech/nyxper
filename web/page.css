@@ -88,6 +88,10 @@ body:not(.all) .lines del.gone { display: none }
 #stop .i:has([href="#square"]) { fill: currentColor; inline-size: .9em; block-size: .9em }
 .pick, .check { display: inline-flex; align-items: center; gap: .5rem; min-block-size: 3rem; color: var(--soft); white-space: nowrap }
 select { min-block-size: 3rem; max-inline-size: 11rem; padding: 0 1.25rem 0 0; border: 0; appearance: none; color: var(--ink); font: inherit; text-overflow: ellipsis; cursor: pointer; background: linear-gradient(45deg, transparent 50%, var(--soft) 50%) calc(100% - 9px) 55% / 5px 5px no-repeat, linear-gradient(-45deg, transparent 50%, var(--soft) 50%) calc(100% - 4px) 55% / 5px 5px no-repeat }
+.names { flex: 0 1 19rem }
+.names input { flex: 1; min-inline-size: 0; min-block-size: 2rem; padding: 0; border: 0; border-block-end: 1px solid var(--line); border-radius: 0; background: none; color: var(--ink); font: inherit; text-overflow: ellipsis; transition: border-color 160ms ease }
+.names input::placeholder { color: var(--faint); opacity: 1 }
+.names input:focus { outline: 0; border-color: var(--ink) }
 option { background: var(--lift) }
 .check { cursor: pointer }
 .check input { inline-size: 1.1rem; block-size: 1.1rem; accent-color: var(--ink) }
@@ -144,6 +148,7 @@ pre { overflow-x: auto; padding: 2rem; border-radius: 1rem; background: var(--li
   .tray { gap: .25rem 1.25rem }
   .pick span { position: absolute; clip-path: inset(50%); inline-size: 1px }
   .pick select { max-inline-size: 8.5rem }
+  .names { flex: 1 1 100% }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: 1ms !important } }
 .huge del[hidden] { display: none }

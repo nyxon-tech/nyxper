@@ -16,7 +16,7 @@ const ONWARD: u64 = 3
 const BACK: u64 = 12
 const NEVER: f32 = -1000000000.0
 
-struct Line { id: u32, lang: u64, tokens: Vec<Token>, sure: Vec<f32>, sound: Vec<f32> }
+struct Line { id: u32, lang: u64, tokens: Vec<Token>, sound: Vec<f32> }
 
 /// A word of a line: its pieces, its letters, and how sure the least likely piece was.
 struct Spot { from: u64, to: u64, key: str, sure: f32 }
@@ -25,14 +25,16 @@ pub struct Past { lines: Vec<Line> }
 
 pub fn Past.new() -> Past { Past { lines: [] } }
 
-/// Hears a finished utterance as a whole: its text, and the earlier lines that are understood differently now.
-pub fn Past.hear(mut p: Past, m: Model, mut w: Whole, lang: u64, id: u32, x: [f32], mut again: Vec<(u32, str)>) -> str requires x.len() <= 480000 && lang < m.langs.len() {
+/// Hears a finished utterance as a whole: its text ("" when it was no speech, by `nonsense`) and how sure that is, and the earlier lines that are understood differently now.
+pub fn Past.hear(mut p: Past, m: Model, mut w: Whole, lang: u64, id: u32, x: [f32], voice: f32, mut again: Vec<(u32, str)>) -> (str, f32) requires x.len() <= 480000 && lang < m.langs.len() {
     let tokens = w.hear(m, lang, x)
+    let sure = sureness(tokens)
+    if nonsense(tokens, voice) { return ("", sure) }
     let sound: Vec<f32> = []
     let t = if tokens.len() > 0 { w.rows.len() / E } else { 0 }
     fit(mut sound, t * E, 0.0)
     if t > 0 { m.dec.from_enc.apply(w.rows, t, mut sound.view_of_mut()) }
-    let line = Line { id, lang, sure: m.dec.sureness(lang, tokens, sound), tokens, sound }
+    let line = Line { id, lang, tokens, sound }
     let itself = line.clone()
     let _ = learn(m, mut line, itself)
     for i in 0..p.lines.len() {
@@ -47,7 +49,7 @@ pub fn Past.hear(mut p: Past, m: Model, mut w: Whole, lang: u64, id: u32, x: [f3
     let text = m.text(line.tokens)
     if t > 0 { p.lines.push(line) }
     if p.lines.len() > KEPT { p.lines.drop_front(1) }
-    text
+    (text, sure)
 }
 
 /// Puts words of `good` where `bad` was not sure and its sound allows them.
@@ -107,22 +109,12 @@ priv fn Model.compare(m: Model, l: Line, from: u64, to: u64, say: [Token]) -> f3
 }
 
 priv fn Line.put(mut l: Line, from: u64, to: u64, say: [Token]) {
-    let (tokens, sure): (Vec<Token>, Vec<f32>) = ([], [])
+    let tokens: Vec<Token> = []
     let (a, z) = (l.tokens[from].frame.to_u64(), l.tokens[to - 1].frame.to_u64())
-    for k in 0..from {
-        tokens.push(l.tokens[k])
-        sure.push(l.sure[k])
-    }
-    for k in 0..say.len() {
-        tokens.push(Token { id: say[k].id, frame: (a + (z - a) * k / say.len()).to_u32() })
-        sure.push(0.0)
-    }
-    for k in to..l.tokens.len() {
-        tokens.push(l.tokens[k])
-        sure.push(l.sure[k])
-    }
+    for k in 0..from { tokens.push(l.tokens[k]) }
+    for k in 0..say.len() { tokens.push(Token { id: say[k].id, frame: (a + (z - a) * k / say.len()).to_u32(), sure: 0.0 }) }
+    for k in to..l.tokens.len() { tokens.push(l.tokens[k]) }
     l.tokens = tokens
-    l.sure = sure
 }
 
 priv fn spots(m: Model, l: Line) -> Vec<Spot> {
@@ -135,7 +127,7 @@ priv fn spots(m: Model, l: Line) -> Vec<Spot> {
         while to > i && bare(m.pieces[l.tokens[to - 1].id.to_u64()]).len() == 0 { to -= 1 }
         if to > i {
             let sure: f32 = 0.0
-            for k in i..to { sure = sure.min(l.sure[k]) }
+            for k in i..to { sure = sure.min(l.tokens[k].sure) }
             out.push(Spot { from: i, to, key: bare(m.text(l.tokens.view_of()[i..to])), sure })
         }
         i = j

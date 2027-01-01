@@ -115,10 +115,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
         let path = a[first][0..cut].clone()
         let code = if cut < a[first].len() { a[first][cut + 1..a[first].len()].clone() } else { "" }
         let m = Model.read(std.sys.Fs.read(path)?)?
-        let lang = match m.lang(code) {
+        let lang = match m.lang(if code.starts_with("x") { "" } else { code }) {
             .Some(l) => l
             .None => fail BadModel { what: "this pack knows ${std.text.join(m.langs, ", ")}" }
         }
+        let wide = if code.starts_with("x") { std.num.parse_u64(code[1..code.len()].clone()) catch { _ => READINGS } } else { READINGS }
         if how == "--lines" {
             // the files are what one person says, one after the other
             let (p, w) = (Past.new(), Whole.new(m))
@@ -126,7 +127,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
                 let x = wav(std.sys.Fs.read(a[f])?)?
                 let again: Vec<(u32, str)> = []
                 let t = std.perf.now_ns()
-                let said = p.hear(m, mut w, lang, f.to_u32(), x.view_of()[0..(if x.len() < 480000 { x.len() } else { 480000 })], mut again)
+                let (said, _) = p.hear(m, mut w, lang, f.to_u32(), x.view_of()[0..(if x.len() < 480000 { x.len() } else { 480000 })], 1.0, mut again)
                 std.sys.Stdio.write_out("line\t${a[f]}\t${(std.perf.now_ns() - t) / 1000000}\t$said\n")?
                 for (id, text) in again { std.sys.Stdio.write_out("again\t${a[id.to_u64()]}\t0\t$text\n")? }
             }
@@ -145,6 +146,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
             let t = std.perf.now_ns()
             if how == "--whole" {
                 let w = Whole.new(m)
+                w.wide = wide
                 let said = m.text(w.hear(m, lang, x.view_of()[0..(if x.len() < 480000 { x.len() } else { 480000 })]))
                 std.sys.Stdio.write_out("whole\t${a[f]}\t${x.len().to_f64() / 16000.0}\t${(std.perf.now_ns() - t).to_f64() / 1000000000.0}\t0\t$said\n")?
                 continue

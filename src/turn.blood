@@ -29,6 +29,9 @@ pub struct Turn {
     said: Vec<f32>
     on: bool
     spoke: bool
+    /// What the voice detector said since speech began, all of it and up to the last voiced step: sums and steps.
+    heard: (f32, f32)
+    voiced: (f32, f32)
     quiet: u64
     looked: u64
     /// Samples heard so far, silence included.
@@ -48,12 +51,13 @@ pub enum Heard {
 }
 
 pub fn Turn.new(m: Model, lang: u64) -> Turn requires lang < m.langs.len() {
-    Turn { s: Stream.new(m, lang), lang, vad: VadState.new(), loud: 0.0, gain: 1.0, wait: [], said: [], on: false, spoke: false, quiet: 0, looked: 0, at: 0, early: [], shown: "", past: Past.new() }
+    Turn { s: Stream.new(m, lang), lang, vad: VadState.new(), loud: 0.0, gain: 1.0, wait: [], said: [], on: false, spoke: false, heard: (0.0, 0.0), voiced: (0.0, 0.0), quiet: 0, looked: 0, at: 0, early: [], shown: "", past: Past.new() }
 }
 
 /// Takes 16 kHz mono samples, any number of them. `w`, which all speakers of a thread can share, hears a finished
 /// utterance once more as a whole; when it is empty the sentence is the one the live words made, and somebody else can
-/// hear the sound from `from` to `to` again; it can be "", when only a second hearing can tell.
+/// hear the sound from `from` to `to` again; it can be "", when only a second hearing can tell. What was no speech
+/// gives nothing.
 pub fn Turn.push(mut t: Turn, m: Model, v: Vad, mut w: Vec<Whole>, x: [f32], mut out: Vec<Heard>) {
     t.wait.append_copy(x.to_vec())
     let words = false
@@ -79,6 +83,8 @@ pub fn Turn.push(mut t: Turn, m: Model, v: Vad, mut w: Vec<Whole>, x: [f32], mut
             t.gain = t.gain.min(gain)
             t.s.push(m, louder(now, t.gain))
         }
+        t.heard = (t.heard.0 + p, t.heard.1 + 1.0)
+        if t.on { t.voiced = t.heard }
         words = true
         let (short, long) = if t.said.len() > LONG { (AFTER / 2, AFTER) } else { (AFTER, PATIENT) }
         if t.quiet >= long || (t.quiet >= short && closes(t.words(m))) || t.said.len() >= TOO_LONG {
@@ -100,6 +106,13 @@ priv fn louder(x: [f32], gain: f32) -> Vec<f32> { Vec.from_fn(x.len()) { i => x[
 /// Samples of the utterance that is open, from just before its first word to now; 0 in silence. They are the last ones
 /// pushed, up to the few that wait for the voice detector.
 pub fn Turn.open(t: Turn) -> u64 { if t.spoke { t.said.len() + t.wait.len() } else { 0 } }
+
+/// How sure the words of the open utterance are, as in `sureness`.
+pub fn Turn.sure(t: Turn) -> f32 {
+    let all = t.s.tokens.clone()
+    all.append_copy(t.early)
+    sureness(all)
+}
 
 /// The microphone is off: settles what is still open.
 pub fn Turn.finish(mut t: Turn, m: Model, mut w: Vec<Whole>, mut out: Vec<Heard>) {
@@ -134,15 +147,18 @@ priv fn Turn.look(mut t: Turn, m: Model) -> bool {
 priv fn Turn.words(t: Turn, m: Model) -> str {
     let all = t.s.tokens.clone()
     all.append_copy(t.early)
-    m.text(all)
+    if nonsense(all, t.voice()) { "" } else { m.text(all) }
 }
+
+priv fn Turn.voice(t: Turn) -> f32 { t.voiced.0 / t.voiced.1.max(1.0) }
 
 priv fn Turn.close(mut t: Turn, m: Model, mut w: Vec<Whole>, mut out: Vec<Heard>) {
     let from = t.at - t.said.len()
     let again: Vec<(u32, str)> = []
-    let text = if w.len() > 0 { t.past.hear(m, mut w[0], t.lang, (from / 16).to_u32(), t.said, mut again) } else {
+    let text = if w.len() > 0 { t.past.hear(m, mut w[0], t.lang, (from / 16).to_u32(), t.said, t.voice(), mut again).0 } else {
         t.s.finish(m)
-        m.text(t.s.tokens)
+        t.early.clear()
+        t.words(m)
     }
     if text.len() > 0 || w.len() == 0 { out.push(.Sentence { text, from, to: t.at - t.quiet }) }
     for (id, text) in again { out.push(.Again { text: text.clone(), from: id.to_u64() * 16 }) }
@@ -151,5 +167,7 @@ priv fn Turn.close(mut t: Turn, m: Model, mut w: Vec<Whole>, mut out: Vec<Heard>
     t.early.clear()
     t.shown = ""
     t.spoke = false
+    t.heard = (0.0, 0.0)
+    t.voiced = (0.0, 0.0)
     t.looked = 0
 }
