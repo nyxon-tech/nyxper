@@ -196,7 +196,8 @@ function paint() {
     $("getting").textContent = !l ? "Getting ready to listen" : speak === "auto" && up ? `That sounds like ${english.of(l)}. Getting it ready` : `Getting ${english.of(l)} ready`;
     $("bar").value = done / of;
     $("got").textContent = `${Math.floor(done / 1e6)} of ${Math.ceil(of / 1e6)} MB`;
-    $("left").textContent = seconds > 2 && speed > 0 ? inTime((of - done) / speed) : "";
+    // the first seconds of a line are its slowest: a guess from them would frighten
+    $("left").textContent = seconds > 4 && done - since.done > 1e6 ? inTime((of - done) / speed) : "";
     $("once").textContent = up ? "What you say meanwhile is written when it is here." : "Only this first time. After that it opens at once, even without internet.";
     return show("get");
   }
