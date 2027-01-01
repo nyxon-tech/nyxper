@@ -17,11 +17,10 @@ Models it runs, which are not part of this repository:
 In this repository:
   src/known.blood is a word list counted in Tatoeba (CC BY 2.0 FR, https://tatoeba.org) and
     MASSIVE (CC BY 4.0, https://github.com/alexa/massive)
-  data/test.tsv, web/sample-*.mp3 and the waveform on the page are from FLEURS
+  data/test.tsv, web/sample-*.mp3 and the loudness in web/replay.json are from FLEURS
     (CC BY 4.0, https://huggingface.co/datasets/google/fleurs)
   web/vazirmatn.woff2 is Vazirmatn (SIL OFL 1.1, web/vazirmatn-OFL.txt, https://github.com/rastikerdar/vazirmatn)
   the text in web/replay.json, and what docs/live.webp shows, are from FLEURS too
-  the icons in web/index.html are from Lucide (ISC, https://lucide.dev), the GitHub mark from Octicons
-    (MIT, https://github.com/primer/octicons); the mark itself is GitHub's
-  the picture in web/breath*.webp, web/card.jpg, docs/hero.webp and docs/live.webp is AI-generated
+  the icons in web/index.html are from Lucide (ISC, https://lucide.dev)
+  web/weights.webp is a picture of numbers from the Persian model of TinyASR
   the NYXON and Nyxper names and logos are NYXON's and are not covered by the licence of the code

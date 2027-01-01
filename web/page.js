@@ -1,10 +1,17 @@
 import { captions, speaks, writes } from "./captions.js";
 import { slips } from "./nyxper.js";
+import { BANDS, cloth, plates } from "./scene.js";
 
 const $ = (id) => document.getElementById(id);
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 const native = new Map([...$("wall").children].map((li) => [li.lang, li.textContent.trim()]));
 const english = new Intl.DisplayNames(["en"], { type: "language" });
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---- the cloth behind the words: whoever is heard moves it, in the colours of their language
+
+const silk = cloth($("cloth"));
+const wear = (lang) => silk.wear(lang, /^(ar|fa|ur|he|ckb)$/.test(lang));
 
 // ---- the two choices, remembered
 
@@ -53,7 +60,7 @@ function row(list, { id, lang, raw, clean, into, other, again }) {
 /** A word taken back is seen for a moment, struck, then folds away. */
 async function fold(w) {
   if (!still.matches && !document.body.classList.contains("all")) {
-    await new Promise((r) => setTimeout(r, 900));
+    await pause(900);
     await w.animate([{ inlineSize: `${w.offsetWidth}px`, opacity: 1 }, { inlineSize: 0, opacity: 0 }], { duration: 420, easing: "cubic-bezier(.77, 0, .175, 1)" }).finished;
   }
   w.classList.add("gone");
@@ -61,7 +68,7 @@ async function fold(w) {
 
 const bare = (w) => w.replace(/[^\p{L}\p{M}\p{N}]/gu, "");
 /** Only the words that are new or heard differently come in; the ones already there stay where they are. */
-function live(p, words, lang) {
+function write(p, words, lang) {
   const spaced = !/^(ja|zh|yue|th|lo|km|my)$/.test(lang);
   const all = spaced ? words.split(/(?<=\s)/) : [...words];
   p.lang = lang;
@@ -85,7 +92,8 @@ const hush = (p, text = "") => ((p.textContent = text), (p.lang = "en"), p.class
 
 // ---- listening
 
-let ear, node, source, coming, awaited, tick;
+let ear, node, source, coming, awaited;
+const quiet = () => hush($("now"), source ? "" : "Stopped. What was said stays here until you close this page.");
 const waits = new Map();
 const times = [];
 
@@ -99,16 +107,16 @@ function open() {
     read: $("read").value,
     names: names(),
     onwords: ({ words, lang, ms }) => {
-      live($("now"), words, lang);
+      write($("now"), words, lang);
       times.push(ms);
       if (times.length > 40) times.shift();
       $("cost").textContent = `${Math.round([...times].sort((a, b) => a - b)[times.length >> 1])} ms of work an update`;
     },
     onearly: ({ early, into }) => {
-      if (!$("now").classList.contains("idle")) ($("soon").textContent = early), ($("soon").lang = into);
+      if (!$("now").classList.contains("idle")) write($("soon"), early, into);
     },
     onended: ({ id, lang, text }) => {
-      hush($("now"));
+      quiet();
       $("soon").textContent = "";
       if (text) (row($("lines"), { id, lang, raw: text }), down());
     },
@@ -121,6 +129,7 @@ function open() {
       coming = ready ? undefined : lang;
       if (ready) $("trouble").textContent = "";
       if (ready) [localStorage.nyxperLast, awaited] = [lang];
+      wear(lang);
       waiting();
     },
     onloading: ({ name, got, of }) => {
@@ -139,7 +148,7 @@ function open() {
 
 /** Follows what is said, unless somebody went up to read. */
 const down = () => innerHeight + scrollY > document.body.scrollHeight - 400 && scrollTo({ top: document.body.scrollHeight, behavior: still.matches ? "auto" : "smooth" });
-new ResizeObserver(() => document.body.classList.contains("live") && down()).observe(document.querySelector(".speak"));
+new ResizeObserver(() => document.body.classList.contains("live") && down()).observe(document.querySelector(".stage"));
 
 /** What is on its way, in the place where the words will be. */
 function waiting() {
@@ -150,7 +159,7 @@ function waiting() {
   if (coming && (coming === awaited)) hush($("now"), `Getting ${english.of(coming)} ready${much}. You can talk already.`);
   else if (coming) hush($("now"), `That is ${english.of(coming)}. Getting its model${much}. Keep talking, it will catch up.`);
   else if (!$("lines").childElementCount) hush($("now"), known($("hear").value, speaks) ? `Say something in ${english.of($("hear").value)}.` : "Say something, in any language.");
-  else hush($("now"));
+  else quiet();
 }
 
 let starting = false;
@@ -160,38 +169,36 @@ async function start(make) {
   starting = true;
   $("state").hidden = true;
   $("trouble").textContent = "";
+  hold();
   try {
     const it = (source = await make().finally(() => (starting = false)));
     node = {};
     document.body.classList.add("live");
     $("stop").focus();
     $("stop").lastElementChild.textContent = "Stop";
-    $("stop").querySelector("use").setAttribute("href", "#square");
-    $("level").hidden = false;
+    $("stop").querySelector("use").setAttribute("href", "#square-icon");
     waiting();
     if (!ear) open();
     const from = await ear.listen(it.stream);
     if (source !== it) return;
     meter((node = from));
-    it.go?.();
   } catch (e) {
     fail(e);
   }
 }
 
 function stop() {
-  cancelAnimationFrame(tick);
+  silk.hear();
   source?.end();
   ear?.stop();
   source = undefined;
-  $("level").hidden = true;
   $("stop").lastElementChild.textContent = "Talk again";
-  $("stop").querySelector("use").setAttribute("href", "#mic");
-  if (!coming) hush($("now"));
+  $("stop").querySelector("use").setAttribute("href", "#mic-icon");
+  if (!coming) quiet();
 }
 
 function fail(e) {
-  cancelAnimationFrame(tick);
+  silk.hear();
   source?.end();
   ear?.close();
   ear = source = node = coming = undefined;
@@ -200,46 +207,33 @@ function fail(e) {
   $("state").hidden = false;
   $("state").textContent =
     e.name === "NotAllowedError" ? "The browser did not give the microphone. Allow it in the address bar, then press Start talking again."
-    : e.name === "NotFoundError" ? "No microphone was found. Connect one, or play a recording."
+    : e.name === "NotFoundError" ? "No microphone was found. Connect one, or play one of the recordings."
     : `It could not go on: ${e.message}`;
+  tell(playing).catch(hold);
 }
 
 const microphone = async () => {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   return { stream, end: () => stream.getTracks().forEach((t) => t.stop()) };
 };
-const recording = (lang) => async () => {
-  const ctx = new AudioContext();
-  const file = await fetch(`sample-${lang}.mp3`);
-  const play = Object.assign(ctx.createBufferSource(), { buffer: await ctx.decodeAudioData(await file.arrayBuffer()) });
-  const out = ctx.createMediaStreamDestination();
-  play.connect(out);
-  play.connect(ctx.destination);
-  const it = { stream: out.stream, go: () => play.start(), end: () => ctx.close() };
-  play.onended = () => setTimeout(() => source === it && stop(), 600);
-  return it;
-};
-
+/** The loudness of what the microphone hears, band by band, for the cloth. */
 function meter(from) {
-  const a = from.context.createAnalyser();
-  a.fftSize = 512;
+  const a = Object.assign(from.context.createAnalyser(), { fftSize: 1024, minDecibels: -85, maxDecibels: -25, smoothingTimeConstant: 0.5 });
   from.connect(a);
-  const b = new Uint8Array(a.frequencyBinCount);
-  const bars = [...$("level").children];
-  const draw = () => {
-    a.getByteFrequencyData(b);
-    [6, 3, 1, 4, 9].forEach((k, i) => (bars[i].style.transform = `scaleY(${0.15 + 0.85 * (b[k * 2] / 255) ** 1.5})`));
-    tick = requestAnimationFrame(draw);
-  };
-  if (!still.matches) draw();
+  const all = new Uint8Array(a.frequencyBinCount), width = from.context.sampleRate / a.fftSize;
+  // from 90 Hz to 7.2 kHz, each band as much wider than the one before as the ear hears it
+  const edge = Array.from({ length: BANDS + 1 }, (_, i) => Math.round((90 * 80 ** (i / BANDS)) / width));
+  silk.hear(() => {
+    a.getByteFrequencyData(all);
+    return edge.slice(1).map((to, i) => {
+      const some = all.subarray(edge[i], Math.max(to, edge[i] + 1));
+      return some.reduce((x, y) => x + y, 0) / some.length / 255;
+    });
+  });
 }
 
 $("go").onclick = () => start(microphone);
 $("stop").onclick = () => (source ? stop() : start(microphone));
-$("samples").onclick = ({ target }) => {
-  const lang = target.closest("button")?.dataset.say;
-  if (lang) start(recording(lang));
-};
 $("copy").onclick = async () => {
   await navigator.clipboard.writeText(document.querySelector("pre").textContent);
   $("copy").classList.add("done");
@@ -259,64 +253,120 @@ $("names").onchange = (e) => {
 };
 $("all").onchange = (e) => document.body.classList.toggle("all", e.target.checked);
 
-// ---- the subtitles of the photograph: what the engine wrote for the four recordings, at the speed it wrote it
+// ---- the recordings: what the engine wrote for each, at the moments it wrote it
 
-const pause = (ms) => new Promise((r) => setTimeout(r, ms));
-async function replay() {
-  const tales = await (await fetch("replay.json")).json();
-  const subs = $("subs");
-  const [said, read] = subs.children;
-  const show = (lang, words, into, other = "") => {
-    [said.lang, said.textContent, read.lang, read.textContent] = [lang, words, into, other];
-  };
-  const { lang, into, clean, other } = tales[0].line;
-  if (still.matches) return show(lang, clean, into, other);
-  let seen = false;
-  new IntersectionObserver(([e]) => (seen = e.isIntersecting)).observe(subs);
-  for (let i = 0; ; i = (i + 1) % tales.length) {
-    const { line, live } = tales[i];
-    let at = live[0][0] - 200;
-    for (const [when, words, early] of live) {
-      await pause(when - at);
-      while (!seen || document.hidden || document.body.classList.contains("live")) await pause(300);
-      at = when;
-      show(line.lang, words, line.into, early);
-    }
-    await pause(500);
-    show(line.lang, line.clean, line.into, line.other);
-    await pause(3200);
-    subs.classList.add("out");
-    await pause(260);
-    show(line.lang, "", line.into);
-    subs.classList.remove("out");
-  }
+const tales = fetch("replay.json").then((r) => r.json());
+const sounds = new Map();
+let run = 0, voice, playing = "fa";
+
+/** Stops the recording, and what was still to come of it. */
+function hold() {
+  run++;
+  voice?.pause();
+  voice = undefined;
+  silk.hear();
+  mark();
 }
-replay().catch(() => {});
+function mark() {
+  for (const b of $("pick").querySelectorAll("button")) {
+    const on = b.dataset.say === playing;
+    b.setAttribute("aria-pressed", on);
+    if (on) Object.assign($("pick").firstElementChild.style, { inlineSize: `${b.offsetWidth}px`, transform: `translateX(${b.offsetLeft}px)` });
+  }
+  for (const li of $("wall").children) li.classList.toggle("on", li.lang === playing);
+  $("play").querySelector("use").setAttribute("href", voice ? "#square-icon" : "#play-icon");
+  $("play").setAttribute("aria-label", voice ? "Stop" : "Play this recording");
+}
+async function tell(lang, aloud) {
+  hold();
+  const me = run, left = () => me !== run, box = $("tale");
+  playing = lang;
+  if (aloud) {
+    // made in the click itself, or the browser does not let it sound
+    voice = new Audio();
+    mark();
+    if (!sounds.has(lang)) sounds.set(lang, await fetch(`sample-${lang}.mp3`).then((r) => r.blob()).then(URL.createObjectURL));
+    if (left()) return;
+    voice.src = sounds.get(lang);
+  }
+  const all = await tales, { line, live, from, dur, bands } = all.find((t) => t.line.lang === lang);
+  if ($("said").textContent && !still.matches) {
+    box.classList.add("out");
+    await pause(240);
+  }
+  if (left()) return;
+  mark();
+  wear(lang);
+  $("said").textContent = $("other").textContent = "";
+  box.classList.remove("out");
+  const end = () => (write($("said"), line.clean, line.lang), write($("other"), line.other, line.into));
+  if (still.matches && !aloud) return end();
+
+  // every recording begins with a silence; it is not shown
+  const zero = performance.now() - from * 1000;
+  if (voice) {
+    voice.currentTime = from;
+    await voice.play();
+    if (left()) return;
+  }
+  const now = voice ? () => voice.currentTime : () => (performance.now() - zero) / 1000;
+  const loud = Uint8Array.from(atob(bands), (c) => c.charCodeAt(0));
+  silk.hear(() => Array.from(loud.subarray(Math.floor(now() * 40) * BANDS, Math.floor(now() * 40 + 1) * BANDS), (v) => v / 255));
+  for (const [when, words, early] of live) {
+    while (!left() && now() * 1000 < when && !voice?.ended) await pause(Math.min(200, Math.max(8, when - now() * 1000)));
+    if (left()) return;
+    write($("said"), words, line.lang);
+    if (early) write($("other"), early, line.into);
+  }
+  await pause(500);
+  if (left()) return;
+  end();
+  await pause(Math.max(0, dur - now()) * 1000);
+  if (left()) return;
+  voice = undefined;
+  silk.hear();
+  mark();
+  if (still.matches) return;
+  await pause(3400);
+  while (!left() && (document.hidden || scrollY > innerHeight)) await pause(400);
+  if (!left()) tell(all[(all.findIndex((t) => t.line.lang === lang) + 1) % all.length].line.lang);
+}
+const tellAloud = (lang) => tell(lang, true).catch(hold);
+$("pick").onclick = ({ target }) => target.dataset.say && tellAloud(target.dataset.say);
+$("play").onclick = () => (voice ? hold() : tellAloud(playing));
+document.fonts.ready.then(() => document.body.classList.contains("live") || tell("fa"));
+addEventListener("resize", mark);
 
 // ---- the slip: struck out, then gone, the first time it is seen
 
-async function slip(p) {
-  const w = p.querySelector("del");
-  if (still.matches || w.dataset.busy) return;
-  w.dataset.busy = 1;
+async function slip(w) {
+  for (const a of w.getAnimations()) a.cancel();
   w.hidden = false;
-  w.style.backgroundSize = "0% .045em";
-  await pause(700);
-  const rtl = p.dir === "rtl";
-  w.style.backgroundPositionX = rtl ? "100%" : "0";
-  await w.animate([{ backgroundSize: "0% .045em" }, { backgroundSize: "100% .045em" }], { duration: 420, easing: "cubic-bezier(.77, 0, .175, 1)", fill: "forwards" }).finished;
+  await pause(600);
+  await w.animate([{ backgroundSize: "0% 1.5px" }, { backgroundSize: "100% 1.5px" }], { duration: 420, easing: "cubic-bezier(.77, 0, .175, 1)", fill: "forwards" }).finished;
   await pause(900);
-  if (getComputedStyle(w).display === "inline-block") {
-    w.style.overflow = "clip";
-    await w.animate([{ inlineSize: `${w.offsetWidth}px`, opacity: 1 }, { inlineSize: 0, opacity: 0 }], { duration: 560, easing: "cubic-bezier(.77, 0, .175, 1)" }).finished;
-  } else await w.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 240 }).finished;
+  if (getComputedStyle(w).display === "inline-block") await w.animate([{ inlineSize: `${w.offsetWidth}px`, opacity: 1 }, { inlineSize: 0, opacity: 0 }], { duration: 560, easing: "cubic-bezier(.77, 0, .175, 1)" }).finished;
+  else await w.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 240 }).finished;
   w.hidden = true;
-  delete w.dataset.busy;
 }
-for (const p of document.querySelectorAll(".huge")) {
-  new IntersectionObserver(([e], me) => e.isIntersecting && (me.disconnect(), slip(p)), { threshold: 1, rootMargin: "0px 0px -20%" }).observe(p);
-}
-$("again").onclick = () => document.querySelectorAll(".huge").forEach(slip);
+const slipped = $("slips").querySelectorAll("del");
+$("again").hidden = still.matches;
+$("again").onclick = async () => {
+  $("again").disabled = true;
+  await Promise.all([...slipped].map(slip));
+  $("again").disabled = false;
+};
+if (!still.matches) new IntersectionObserver(([e], me) => e.isIntersecting && (me.disconnect(), $("again").click()), { threshold: 0.6 }).observe($("slips").querySelector(".panel"));
+
+// ---- the model: its picture is fetched when somebody comes near it
+
+new IntersectionObserver(async ([e], me) => {
+  if (!e.isIntersecting) return;
+  me.disconnect();
+  const picture = Object.assign(new Image(), { src: "weights.webp" });
+  await picture.decode();
+  plates($("plates"), picture);
+}, { rootMargin: "600px" }).observe($("plates"));
 
 // the page itself opens without a network too; worker.js keeps the models
 navigator.serviceWorker?.register("sw.js").catch(() => {});

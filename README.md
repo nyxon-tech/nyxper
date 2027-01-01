@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./docs/hero.webp" width="100%" alt="Nyxper: say it in your language, they read it in theirs. The lips of a man speaking in the dark; the breath leaves them in long lines, like the lines of a page.">
+  <img src="./docs/hero.webp" width="100%" alt="Nyxper: say it in your language, they read it in theirs. A cloth of silk in orange, red and blue that a voice has moved.">
 </p>
 
 <p align="center"><b>English</b> · <a href="./README.fa.md">فارسی</a> · <a href="https://nyxper.nyxon.tech"><b>Try it in your browser</b></a></p>
@@ -156,7 +156,5 @@ For C, Swift, Kotlin or anything else that can call a C library, build with `--e
 ## Licence and thanks
 
 The code is under the [Apache License 2.0](./LICENSE). The models keep their own licences and are not in this repository; [NOTICE](./NOTICE) lists everything it stands on. Most of all: [TinyASR](https://github.com/dkaraush/tinyasr) by Telegram, the [translation models](https://github.com/mozilla/translations) of Mozilla and the Bergamot project, and [Silero VAD](https://github.com/snakers4/silero-vad).
-
-The picture at the top is AI-generated.
 
 Made by [NYXON](https://nyxon.tech).

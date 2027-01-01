@@ -4,7 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Nyxper: live captions and translation in your browser, in 74 languages</title>
 <meta name="description" content="Say it in your language, they read it in theirs. Nyxper hears which of 74 languages you speak, writes it down while you are still talking and translates it, all in a browser tab. Open source, written in Blood by NYXON.">
-<meta name="theme-color" content="#01040c">
+<meta name="theme-color" content="#fdfdfe">
 <link rel="canonical" href="https://nyxper.nyxon.tech/">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://nyxper.nyxon.tech/">
@@ -13,7 +13,7 @@
 <meta property="og:image" content="https://nyxper.nyxon.tech/card.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Breath leaving a speaking mouth in lines, like the lines of a page">
+<meta property="og:image:alt" content="A cloth of silk in orange, red and blue, moved by a voice, and under it what the voice said in two languages">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="preload" href="nyxon.woff2" as="font" type="font/woff2" crossorigin>
@@ -23,97 +23,103 @@
 </script>
 
 <!-- icons: Lucide, ISC -->
-<svg style="display:none"><symbol id="spell-check" viewBox="0 0 24 24"><path d="m20 15-5.5 5.5L12 18"/><path d="m4 16 6-12 5.115 10.23"/><path d="M6 12h8"/></symbol><symbol id="mic" viewBox="0 0 24 24"><path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/></symbol><symbol id="play" viewBox="0 0 24 24"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/></symbol><symbol id="square" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/></symbol><symbol id="ear" viewBox="0 0 24 24"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"/><path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"/></symbol><symbol id="pen-line" viewBox="0 0 24 24"><path d="M13 21h8"/><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/></symbol><symbol id="rotate-ccw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol><symbol id="cpu" viewBox="0 0 24 24"><path d="M12 20v2"/><path d="M12 2v2"/><path d="M17 20v2"/><path d="M17 2v2"/><path d="M2 12h2"/><path d="M2 17h2"/><path d="M2 7h2"/><path d="M20 12h2"/><path d="M20 17h2"/><path d="M20 7h2"/><path d="M7 20v2"/><path d="M7 2v2"/><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="8" y="8" width="8" height="8" rx="1"/></symbol><symbol id="memory-stick" viewBox="0 0 24 24"><path d="M12 12v-2"/><path d="M12 18v-2"/><path d="M16 12v-2"/><path d="M16 18v-2"/><path d="M2 11h1.5"/><path d="M20 18v-2"/><path d="M20.5 11H22"/><path d="M4 18v-2"/><path d="M8 12v-2"/><path d="M8 18v-2"/><rect x="2" y="6" width="20" height="10" rx="2"/></symbol><symbol id="wifi-off" viewBox="0 0 24 24"><path d="M12 20h.01"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/><path d="M19 12.859a10 10 0 0 0-2.007-1.523"/><path d="M2 8.82a15 15 0 0 1 4.177-2.643"/><path d="M22 8.82a15 15 0 0 0-11.288-3.764"/><path d="m2 2 20 20"/></symbol><symbol id="download" viewBox="0 0 24 24"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></symbol><symbol id="copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol><symbol id="check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol><symbol id="github" viewBox="0 0 16 16"><path fill="currentColor" stroke="none" d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></symbol></svg>
-<header class="top">
-  <b><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="currentColor" d="M5 7.8a2.8 2.8 0 0 1 5.6 0V40.2a2.8 2.8 0 0 1-5.6 0ZM7.8 5C17.8 5 16.9 14.5 26 14.5H40.5a2.5 2.5 0 0 1 0 5H26C13.6 19.5 15.4 9 7.8 9ZM7.8 5C18.9 5 17.9 26 28 26H34.5a2.5 2.5 0 0 1 0 5H28C14.3 31 16.3 9 7.8 9ZM7.8 5C20 5 18.9 37.5 30 37.5H40.5a2.5 2.5 0 0 1 0 5H30C14.9 42.5 17.1 9 7.8 9Z"/></svg>Nyxper</b>
-  <a href="https://github.com/nyxon-tech/nyxper"><svg class="i" aria-hidden="true"><use href="#github"/></svg>GitHub</a>
-  <a href="https://nyxon.tech"><img src="nyxon.svg" width="1139" height="250" alt="NYXON"></a>
-</header>
+<svg style="display:none"><symbol id="mic-icon" viewBox="0 0 24 24"><path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/></symbol><symbol id="play-icon" viewBox="0 0 24 24"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/></symbol><symbol id="square-icon" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/></symbol><symbol id="copy-icon" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol><symbol id="check-icon" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol></svg>
+<header class="top"><a class="name" href="./"><img src="icon.svg" width="48" height="48" alt="">Nyxper</a><nav><a href="https://github.com/nyxon-tech/nyxper">GitHub</a><a href="https://nyxon.tech"><img src="nyxon.svg" width="1139" height="250" alt="NYXON"></a></nav></header>
 
 <main>
   <section class="hero">
-    <picture>
-      <source media="(max-width: 48rem)" srcset="breath-tall.webp" width="1024" height="1536">
-      <img src="breath.webp" width="1672" height="941" alt="A mouth in the dark, speaking; the breath leaves it in long lines, like the lines of a page" fetchpriority="high">
-    </picture>
-    <div class="say">
-      <h1><span>Say it in your language.</span> <span>They read it in theirs.</span></h1>
-      <p>Nyxper hears which of 74 languages you speak, writes it down while you are still talking, and translates it. It all happens in this tab. Your voice goes nowhere.</p>
-      <button class="go" id="go"><svg class="i" aria-hidden="true"><use href="#mic"/></svg>Start talking</button>
-      <p class="samples" id="samples">Or play a recording <button data-say="fa" lang="fa"><svg class="i" aria-hidden="true"><use href="#play"/></svg><span>فارسی</span></button> <button data-say="de" lang="de"><svg class="i" aria-hidden="true"><use href="#play"/></svg><span>Deutsch</span></button> <button data-say="ja" lang="ja"><svg class="i" aria-hidden="true"><use href="#play"/></svg><span>日本語</span></button> <button data-say="en" lang="en"><svg class="i" aria-hidden="true"><use href="#play"/></svg><span>English</span></button></p>
-      <p id="state" role="status" hidden></p>
+    <div class="intro wrap">
+      <h1>Say it in your language.<br>They read it in theirs.</h1>
+      <div>
+        <p>Nyxper hears which of 74 languages you speak, writes it down while you are still talking, and translates it. It runs in this tab, so your voice goes nowhere.</p>
+        <div class="acts"><button class="go" id="go"><svg class="i" aria-hidden="true"><use href="#mic-icon"/></svg>Start talking</button><a class="alt" href="https://github.com/nyxon-tech/nyxper">See the source</a></div>
+        <p class="state" id="state" role="status" hidden></p>
+      </div>
     </div>
-    <div class="subs" id="subs" aria-hidden="true"><p dir="auto"></p><p dir="auto"></p></div>
-  </section>
-
-  <section class="room" id="room" aria-label="Live captions">
     <ol class="lines" id="lines" aria-live="polite"></ol>
-    <div class="speak">
-      <p class="now idle" id="now" dir="auto"></p>
-      <p class="soon" id="soon" dir="auto"></p>
-      <div class="bar" id="bar"><i></i></div>
-      <p class="trouble" id="trouble" role="status"></p>
-      <div class="tray">
-        <button class="go" id="stop"><svg class="i" aria-hidden="true"><use href="#square"/></svg><span>Stop</span></button>
-        <span class="level" id="level" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
-        <label class="pick"><svg class="i" aria-hidden="true"><use href="#ear"/></svg><span>Hear</span> <select id="hear"><option value="auto">any language</option></select></label>
-        <label class="pick"><svg class="i" aria-hidden="true"><use href="#pen-line"/></svg><span>Write</span> <select id="read"></select></label>
-        <label class="pick names"><svg class="i" aria-hidden="true"><use href="#spell-check"/></svg><span>Names</span> <input id="names" dir="auto" autocomplete="off" spellcheck="false" placeholder="to listen for, with commas"></label>
-        <label class="check"><input type="checkbox" id="all"> Show slips</label>
-        <span class="cost" id="cost"></span>
+    <div class="stage">
+      <canvas id="cloth" aria-hidden="true"></canvas>
+      <div class="card sample">
+        <div class="text" id="tale"><p class="big" id="said" dir="auto"></p><p class="soft" id="other" dir="auto"></p></div>
+        <div class="tray">
+          <button class="play" id="play" aria-label="Play this recording"><svg class="i" aria-hidden="true"><use href="#play-icon"/></svg></button>
+          <div class="pick" id="pick" role="group" aria-label="Recordings"><i></i><button data-say="fa" lang="fa">فارسی</button><button data-say="de" lang="de">Deutsch</button><button data-say="ja" lang="ja">日本語</button><button data-say="en" lang="en">English</button></div>
+          <span class="note">Recordings, as Nyxper wrote them</span>
+        </div>
+      </div>
+      <div class="card speak" role="region" aria-label="Live captions">
+        <div class="text"><p class="big idle" id="now" dir="auto"></p><p class="soft" id="soon" dir="auto"></p><p class="trouble" id="trouble" role="status"></p></div>
+        <div class="bar" id="bar"><i></i></div>
+        <div class="tray">
+          <button class="go" id="stop"><svg class="i" aria-hidden="true"><use href="#square-icon"/></svg><span>Stop</span></button>
+          <label class="choice"><span>Hear</span> <select id="hear"><option value="auto">any language</option></select></label>
+          <label class="choice"><span>Write</span> <select id="read"></select></label>
+          <label class="choice names"><span>Names</span> <input id="names" dir="auto" autocomplete="off" spellcheck="false" placeholder="to listen for, with commas"></label>
+          <label class="choice check"><input type="checkbox" id="all"> Show slips</label>
+          <span class="note" id="cost"></span>
+        </div>
       </div>
     </div>
   </section>
 
   <div class="more">
-    <section class="slip" id="slip">
-      <p class="huge">Let’s meet <del>on Tuesday, no, sorry,</del> on Wednesday.</p>
-      <p class="huge" lang="fa" dir="rtl">جلسه <del>سه‌شنبه، نه ببخشید،</del> چهارشنبه است.</p>
-      <p class="aside">You said the wrong day, then the right one. Nyxper keeps the right one. It does this in English and Persian; the other languages are written as they are spoken.</p>
-      <p class="aside">It also goes back. A word it could not make out in your first sentence may come clearly in your third, and then the first one is corrected too.</p>
-      <button class="again" id="again"><svg class="i" aria-hidden="true"><use href="#rotate-ccw"/></svg>Say it again</button>
-    </section>
-
-    <section class="second">
-      <h2>One second of talking, and the moments Nyxper works</h2>
-      <svg class="strip" viewBox="0 0 1000 120" preserveAspectRatio="none" role="img" aria-label="The sound of one second of speech, with six thin marks across it, each 40 milliseconds in a browser on a laptop wide"><path d="M2 59v2M10 59v2M18 59v2M26 59v2M34 59v2M42 59v2M50 59v2M58 59v2M66 59v2M74 59v2M82 55v9M90 50v19M98 46v28M106 48v24M114 48v24M122 41v38M130 37v46M138 36v48M146 41v39M154 20v81M162 28v64M170 9v101M178 9v102M186 19v83M194 21v77M202 22v77M210 27v67M218 26v68M226 35v50M234 27v65M242 28v63M250 28v64M258 29v62M266 27v67M274 35v49M282 26v67M290 28v63M298 24v72M306 27v67M314 23v73M322 31v58M330 25v70M338 24v72M346 29v62M354 33v54M362 42v36M370 42v35M378 44v33M386 44v32M394 45v29M402 45v30M410 46v28M418 42v36M426 50v21M434 46v28M442 44v32M450 48v24M458 22v77M466 20v80M474 8v103M482 14v92M490 16v88M498 10v100M506 14v92M514 14v92M522 12v95M530 11v98M538 15v89M546 14v93M554 16v88M562 14v93M570 22v75M578 30v61M586 39v43M594 47v25M602 46v28M610 44v33M618 43v35M626 46v28M634 50v19M642 50v20M650 55v9M658 51v18M666 53v14M674 56v8M682 49v21M690 49v22M698 43v34M706 40v40M714 41v38M722 11v98M730 4v112M738 9v101M746 17v87M754 28v64M762 37v47M770 40v41M778 49v22M786 47v27M794 51v17M802 46v29M810 51v19M818 51v18M826 51v18M834 50v20M842 52v16M850 47v25M858 47v25M866 8v103M874 10v99M882 5v110M890 8v104M898 11v98M906 23v75M914 30v60M922 33v53M930 40v41M938 42v37M946 52v16M954 48v24M962 49v23M970 47v26M978 49v22M986 48v24M994 46v27"/><rect x="90" width="40" height="120"/><rect x="250" width="40" height="120"/><rect x="410" width="40" height="120"/><rect x="570" width="40" height="120"/><rect x="730" width="40" height="120"/><rect x="890" width="40" height="120"/></svg>
-      <p class="aside">Six times a second it looks again at what you said. A look takes about 40 milliseconds in a browser on a laptop, and that is the width of a white mark. The rest of the second is yours.</p>
-      <ul class="needs">
-        <li><svg class="i" aria-hidden="true"><use href="#cpu"/></svg>An ordinary processor, no graphics card</li>
-        <li><svg class="i" aria-hidden="true"><use href="#memory-stick"/></svg>About 300 MB of memory</li>
-        <li><svg class="i" aria-hidden="true"><use href="#wifi-off"/></svg>No server and no account</li>
-      </ul>
+    <section class="wrap two" id="slips">
+      <div>
+        <h2>It keeps what<br>you meant</h2>
+        <p>You say the wrong day, then the right one. Nyxper keeps the right one, in English and in Persian; the other languages are written as they are spoken. And when a later sentence makes an earlier word clear, it goes back and corrects that too.</p>
+        <button class="alt" id="again">Say it again</button>
+      </div>
+      <div class="panel">
+        <p class="sheet">Let’s meet <del>on Tuesday, no, sorry,</del> on Wednesday.</p>
+        <p class="sheet" lang="fa" dir="rtl">جلسه <del>سه‌شنبه، نه ببخشید،</del> چهارشنبه است.</p>
+      </div>
     </section>
 
     <section class="tongues">
-      <h2>It knows which of these you are speaking</h2>
+      <div class="wrap head">
+        <h2>It knows which of<br>74 languages you speak</h2>
+        <p>Nobody has to choose one first. A language is 30 to 40 MB; your browser gets it the first time it is heard, and keeps it.</p>
+      </div>
       <ul id="wall"><li lang="fa">فارسی</li><li lang="de">Deutsch</li><li lang="ja">日本語</li><li lang="ar">العربية</li><li lang="en">English</li><li lang="hi">हिन्दी</li><li lang="ru">Русский</li><li lang="es">Español</li><li lang="ko">한국어</li><li lang="fr">Français</li><li lang="ka">ქართული</li><li lang="zh">中文</li><li lang="tr">Türkçe</li><li lang="el">Ελληνικά</li><li lang="th">ไทย</li><li lang="pt">Português</li><li lang="he">עברית</li><li lang="am">አማርኛ</li><li lang="it">Italiano</li><li lang="bn">বাংলা</li><li lang="uk">Українська</li><li lang="ta">தமிழ்</li><li lang="vi">Tiếng Việt</li><li lang="hy">Հայերեն</li><li lang="pl">Polski</li><li lang="ur">اردو</li><li lang="km">ខ្មែរ</li><li lang="af">Afrikaans</li><li lang="as">অসমীয়া</li><li lang="az">Azərbaycan</li><li lang="ba">Башҡортса</li><li lang="be">Беларуская</li><li lang="bg">Български</li><li lang="bs">Bosanski</li><li lang="ckb">سۆرانی</li><li lang="cs">Čeština</li><li lang="da">Dansk</li><li lang="et">Eesti</li><li lang="fi">Suomi</li><li lang="gu">ગુજરાતી</li><li lang="hr">Hrvatski</li><li lang="hu">Magyar</li><li lang="id">Bahasa Indonesia</li><li lang="is">Íslenska</li><li lang="kk">Қазақша</li><li lang="kmr">Kurmancî</li><li lang="kn">ಕನ್ನಡ</li><li lang="ky">Кыргызча</li><li lang="lo">ລາວ</li><li lang="lt">Lietuvių</li><li lang="lv">Latviešu</li><li lang="mk">Македонски</li><li lang="ml">മലയാളം</li><li lang="mn">Монгол</li><li lang="mr">मराठी</li><li lang="ms">Bahasa Melayu</li><li lang="my">မြန်မာ</li><li lang="nl">Nederlands</li><li lang="no">Norsk</li><li lang="or">ଓଡ଼ିଆ</li><li lang="pa">ਪੰਜਾਬੀ</li><li lang="ro">Română</li><li lang="si">සිංහල</li><li lang="sk">Slovenčina</li><li lang="sl">Slovenščina</li><li lang="sq">Shqip</li><li lang="sr">Српски</li><li lang="sv">Svenska</li><li lang="te">తెలుగు</li><li lang="tg">Тоҷикӣ</li><li lang="tk">Türkmençe</li><li lang="tt">Татарча</li><li lang="uz">Oʻzbekcha</li><li lang="yue">粵語</li></ul>
-      <p class="aside"><svg class="i" aria-hidden="true"><use href="#download"/></svg>A language is 30 to 40 MB. Your browser gets it the first time it is heard and keeps it.</p>
     </section>
 
-    <section class="build">
-      <div>
-        <h2>Put it in your own meeting</h2>
-        <p class="aside">Every person’s browser hears its own microphone and sends finished sentences to the others. Your server carries words, never sound.</p>
-        <p class="aside">The engine is 4,400 lines of <a href="https://blood-lang.org">Blood</a> and comes to 618 KB. It uses no other library. It runs Telegram’s <a href="https://github.com/dkaraush/tinyasr">TinyASR</a> speech models and the models Firefox translates with.</p>
-        <a class="go" href="https://github.com/nyxon-tech/nyxper"><svg class="i" aria-hidden="true"><use href="#github"/></svg>See the source</a>
+    <section class="model">
+      <div class="wrap head">
+        <h2>This is the model.<br>It fits in a tab.</h2>
+        <p>These are the 23 layers that do the listening, each as thick as it is large. The pattern on them is not decoration: it is the layer’s own weights, taken from the Persian model.</p>
       </div>
-<div class="code"><button id="copy" aria-label="Copy the code"><svg class="i" aria-hidden="true"><use href="#copy"/></svg><svg class="i" aria-hidden="true"><use href="#check"/></svg></button><pre tabindex="0"><code>import { captions } from "./captions.js";
+      <canvas id="plates" aria-hidden="true"></canvas>
+      <dl class="wrap">
+        <div><dt>618 KB</dt><dd>The engine: 4,400 lines of <a href="https://blood-lang.org">Blood</a>, with no other library</dd></div>
+        <div><dt>40 ms</dt><dd>One look at what you said, six times a second, in a browser on a laptop</dd></div>
+        <div><dt>300 MB</dt><dd>Of memory, on an ordinary processor, with no graphics card</dd></div>
+        <div><dt>No server</dt><dd>And no account. The sound never leaves your computer</dd></div>
+      </dl>
+    </section>
 
-const mine = captions({
-  read: "en",
-  onwords: ({ words }) =&gt; show(words),
-  online: ({ id, clean, other }) =&gt; send(id, clean, other),
-});
+    <section class="wrap two">
+      <div>
+        <h2>Put it in your<br>own meeting</h2>
+        <p>Every person’s browser hears its own microphone and sends finished sentences to the others. Your server carries words, never sound.</p>
+        <a class="go" href="https://github.com/nyxon-tech/nyxper">Read how</a>
+      </div>
+      <div class="panel"><div class="sheet code"><button id="copy" aria-label="Copy the code"><svg class="i" aria-hidden="true"><use href="#copy-icon"/></svg><svg class="i" aria-hidden="true"><use href="#check-icon"/></svg></button><pre tabindex="0"><code><i class="k">import</i> <i class="o">{</i> <i class="f">captions</i> <i class="o">}</i> <i class="k">from</i> <i class="s">"./captions.js"</i><i class="o">;</i>
 
-await mine.listen(microphone);</code></pre></div>
+<i class="k">const</i> <i class="v">mine</i> <i class="o">=</i> <i class="f">captions</i><i class="o">({</i>
+  <i class="p">read</i><i class="o">:</i> <i class="s">"en"</i><i class="o">,</i>
+  <i class="p">onwords</i><i class="o">: ({</i> <i class="p">words</i> <i class="o">})</i> <i class="k">=&gt;</i> <i class="f">show</i><i class="o">(</i><i class="p">words</i><i class="o">),</i>
+  <i class="p">online</i><i class="o">: ({</i> <i class="p">id</i><i class="o">,</i> <i class="p">clean</i><i class="o">,</i> <i class="p">other</i> <i class="o">})</i> <i class="k">=&gt;</i>
+    <i class="f">send</i><i class="o">(</i><i class="p">id</i><i class="o">,</i> <i class="p">clean</i><i class="o">,</i> <i class="p">other</i><i class="o">),</i>
+<i class="o">});</i>
+
+<i class="k">await</i> <i class="v">mine</i><i class="o">.</i><i class="f">listen</i><i class="o">(</i><i class="p">microphone</i><i class="o">);</i></code></pre></div></div>
     </section>
   </div>
 </main>
 
-<footer class="foot">
+<footer class="wrap">
   <a href="https://nyxon.tech">Made by <img src="nyxon.svg" width="1139" height="250" alt="NYXON"></a>
-  <p>Speech and language models by Telegram, Apache 2.0. Translation models by Mozilla, MPL 2.0. Voice detector by Silero, MIT. Recordings from FLEURS, CC BY 4.0. The picture is AI-generated. Nyxper is Apache 2.0.</p>
+  <p>Speech and language models by <a href="https://github.com/dkaraush/tinyasr">Telegram</a>, Apache 2.0. Translation models by Mozilla, MPL 2.0. Voice detector by Silero, MIT. Recordings from FLEURS, CC BY 4.0. Nyxper is Apache 2.0.</p>
 </footer>
 
 <script type="module" src="page.js"></script>

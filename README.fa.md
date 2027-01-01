@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./docs/hero.webp" width="100%" alt="Nyxper: به زبان خودت بگو، به زبان خودشان می‌خوانند. لب‌های کسی که در تاریکی حرف می‌زند و نفسش خط‌خط بیرون می‌آید، مثل خط‌های یک صفحه.">
+  <img src="./docs/hero.webp" width="100%" alt="Nyxper: به زبان خودت بگو، به زبان خودشان می‌خوانند. پارچه‌ای ابریشمی به رنگ نارنجی و سرخ و آبی که صدا تکانش داده است.">
 </p>
 
 <p align="center"><a href="./README.md">English</a> · <b>فارسی</b> · <a href="https://nyxper.nyxon.tech"><b>در مرورگر امتحانش کن</b></a></p>
@@ -147,8 +147,6 @@ node tools/models.mjs fa fa-en                                  # مدل‌ها 
 ## مجوز و سپاس
 
 کد با [Apache License 2.0](./LICENSE) منتشر شده است. مدل‌ها مجوز خودشان را دارند و در این مخزن نیستند؛ [NOTICE](./NOTICE) همهٔ چیزهایی را که Nyxper رویشان ایستاده نام می‌برد. بیش از همه: [TinyASR](https://github.com/dkaraush/tinyasr) از تلگرام، [مدل‌های ترجمهٔ](https://github.com/mozilla/translations) موزیلا و پروژهٔ Bergamot، و [Silero VAD](https://github.com/snakers4/silero-vad).
-
-تصویر بالای صفحه را هوش مصنوعی ساخته است.
 
 ساختهٔ [NYXON](https://nyxon.tech).
 
