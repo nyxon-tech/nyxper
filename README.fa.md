@@ -108,7 +108,7 @@ await mine.listen(await navigator.mediaDevices.getUserMedia({ audio: true }));
 
 ## چه چیزی با Blood نوشته شده
 
-همهٔ موتور: حدود ۴٬۴۰۰ خط در [`src/`](./src) و بدون هیچ وابستگی. جدول فایل‌ها در [نسخهٔ انگلیسی](./README.md#what-is-in-blood) است. صفحهٔ وب جاوااسکریپت ساده است، بدون فریم‌ورک و بدون مرحلهٔ ساخت.
+همهٔ موتور: حدود ۴٬۴۰۰ خط در [`src/`](./src) و بدون هیچ وابستگی. جدول فایل‌ها در [نسخهٔ انگلیسی](./README.md#what-is-in-blood) است. صفحهٔ وب جاوااسکریپت ساده است، بدون فریم‌ورک، بدون کتابخانه و بدون مرحلهٔ ساخت؛ پارچه و ورق‌های سه‌بعدی‌اش را مستقیم WebGL مرورگر می‌کشد ([`scene.js`](./web/scene.js)).
 
 ## چه کار نمی‌کند
 
@@ -142,7 +142,7 @@ node tools/models.mjs fa fa-en                                  # مدل‌ها 
 
 <div dir="rtl">
 
-صفحه فقط یک سرور فایل می‌خواهد: `python3 -m http.server -d web`. برای C و Swift و Kotlin و هر چیزی که بتواند کتابخانهٔ C صدا بزند، با `--emit cdylib` و بدون `--target` بساز. تابع‌ها در [`src/web.blood`](./src/web.blood) شرح داده شده‌اند.
+صفحه فقط یک سرور فایل می‌خواهد: `python3 -m http.server -d web`. اگر می‌خواهی همه‌چیز را خودت میزبانی کنی، مثل nyxper.nyxon.tech، `sh tools/site.sh` را اجرا کن (۲٫۶ گیگابایت مدل ترجمه) و از [`tools/nginx.conf`](./tools/nginx.conf) شروع کن. برای C و Swift و Kotlin و هر چیزی که بتواند کتابخانهٔ C صدا بزند، با `--emit cdylib` و بدون `--target` بساز. تابع‌ها در [`src/web.blood`](./src/web.blood) شرح داده شده‌اند.
 
 ## مجوز و سپاس
 

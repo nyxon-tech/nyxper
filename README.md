@@ -116,7 +116,7 @@ All of the engine: about 4,400 lines in [`src/`](./src), and no dependency.
 | `mt` | Marian translation models as Firefox has them |
 | `web`, `main` | the library and the command line |
 
-The page around it is plain JavaScript with no framework and no build step.
+The page around it is plain JavaScript with no framework, no library and no build step; the cloth and the plates on it are drawn with the browser's own WebGL ([`scene.js`](./web/scene.js)).
 
 ## What it does not do
 
@@ -149,7 +149,7 @@ node tools/models.mjs fa fa-en                                  # models into mo
 ./nyxper --mend lines.txt                                       # take the slips out
 ```
 
-The page needs nothing but a static server: `python3 -m http.server -d web`. The speech models come from Telegram's repository on Hugging Face and the translation models from our copy of Mozilla's; the browser keeps both.
+The page needs nothing but a static server: `python3 -m http.server -d web`. The speech models come from Telegram's repository on Hugging Face and the translation models from our copy of Mozilla's; the browser keeps both. To serve all of it yourself, as nyxper.nyxon.tech does, run `sh tools/site.sh` (2.6 GB of translation models) and start from [`tools/nginx.conf`](./tools/nginx.conf).
 
 For C, Swift, Kotlin or anything else that can call a C library, build with `--emit cdylib` and no `--target`. The functions are in [`src/web.blood`](./src/web.blood), with what they take and return.
 
