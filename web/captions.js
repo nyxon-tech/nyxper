@@ -45,6 +45,7 @@ const TAP = `registerProcessor("tap", class extends AudioWorkletProcessor {
 /**
  * hear: "auto", one language ("fa"), or the ones to choose between (["fa", "en"]).
  * first: with "auto", the language to be ready for; without it the first words decide what is downloaded.
+ * likely: with "auto", the languages this person probably speaks. They are found sooner; any other is still found.
  * names: names and terms that will be said, as they should be written: ["Nyxon", "Fourier"]. They settle doubts.
  * read: the language of the readers. What is said in it is translated for the last other language that was spoken.
  * onwords({ words, lang, ms }) may still change; onearly({ early, into }) is their translation.
@@ -52,7 +53,7 @@ const TAP = `registerProcessor("tap", class extends AudioWorkletProcessor {
  * online({ id, lang, raw, clean, into, other, again }) is settled; the same id comes again when its translation is ready,
  * and with `again` when a later sentence made a word in it clear that was misheard at first. An empty `raw`: that was no speech.
  */
-export function captions({ hear = "auto", first, read = "en", names = [], onwords, onearly, onended, online, onlang, onloading, onerror } = {}) {
+export function captions({ hear = "auto", first, likely = navigator.languages.map((l) => l.split("-")[0]), read = "en", names = [], onwords, onearly, onended, online, onlang, onloading, onerror } = {}) {
   const { port1, port2 } = new MessageChannel();
   const say = (d) => {
     if (d.words !== undefined) onwords?.(d);
@@ -69,7 +70,7 @@ export function captions({ hear = "auto", first, read = "en", names = [], onword
       w.onmessage = ({ data }) => (data.ready ? yes() : data.error ? (no(new Error(data.error)), say(data)) : say(data));
       w.onerror = (e) => no(new Error(e.message || "the worker did not start"));
     });
-    w.postMessage({ job: "open", role, hear, first, read, names, port }, [port]);
+    w.postMessage({ job: "open", role, hear, first, likely, read, names, port }, [port]);
     return [w, ready];
   };
   const [[live, a], [desk, b]] = [hire("live", port1), hire("desk", port2)];

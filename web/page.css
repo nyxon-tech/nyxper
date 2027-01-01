@@ -5,7 +5,7 @@
 :root {
   color-scheme: dark;
   --ground: #01040c; --lift: #0b1019; --line: #ffffff1f;
-  --ink: #eceef1; --soft: #a3a9b4; --faint: #757c89; --red: #e4564d;
+  --ink: #eceef1; --soft: #a3a9b4; --faint: #757c89; --red: #e4564d; --fresh: #78a9ff;
   --out: cubic-bezier(0.23, 1, 0.32, 1);
   --edge: clamp(1.25rem, 5vw, 5rem);
 }
@@ -76,7 +76,9 @@ body:not(.all) .lines del.gone { display: none }
 .now, .soon { inline-size: 100%; max-inline-size: 60rem; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; unicode-bidi: plaintext }
 .now { min-block-size: 1lh; max-block-size: 3lh; font-size: clamp(1.75rem, 4.2vw, 3.5rem); line-height: 1.2; font-weight: 350; letter-spacing: -.03em }
 .now.idle { color: var(--soft); font-size: clamp(1.375rem, 2.4vw, 2rem) }
-.now span span { transition: opacity 160ms var(--out); @starting-style { opacity: 0 } }
+/* a word is blue while it is fresh and may still change, then it settles */
+.now span span { animation: settle 1.1s var(--out) }
+@keyframes settle { 0% { opacity: 0; color: var(--fresh) } 15%, 45% { opacity: 1; color: var(--fresh) } }
 .soon { margin-block-start: .75rem; min-block-size: 1lh; max-block-size: 2lh; font-size: clamp(1.125rem, 1.8vw, 1.5rem); line-height: 1.45; color: var(--soft) }
 .bar { block-size: 2px; margin-block: 1.25rem 1rem; background: var(--line); overflow: hidden }
 .bar i { display: block; block-size: 100%; background: var(--ink); transform: scaleX(0); transform-origin: left; transition: transform 200ms linear }
@@ -150,6 +152,6 @@ pre { overflow-x: auto; padding: 2rem; border-radius: 1rem; background: var(--li
   .pick select { max-inline-size: 8.5rem }
   .names { flex: 1 1 100% }
 }
-@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: 1ms !important } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: 1ms !important; animation-duration: 1ms !important } }
 .huge del[hidden] { display: none }
 @media (max-width: 48rem) { pre { padding: 3.75rem 1.5rem 1.5rem } }

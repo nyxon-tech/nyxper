@@ -59,7 +59,8 @@ async function fold(w) {
   w.classList.add("gone");
 }
 
-/** Only the words that are new come in; the ones already there stay where they are. */
+const bare = (w) => w.replace(/[^\p{L}\p{M}\p{N}]/gu, "");
+/** Only the words that are new or heard differently come in; the ones already there stay where they are. */
 function live(p, words, lang) {
   const spaced = !/^(ja|zh|yue|th|lo|km|my)$/.test(lang);
   const all = spaced ? words.split(/(?<=\s)/) : [...words];
@@ -72,8 +73,11 @@ function live(p, words, lang) {
   }
   all.forEach((w, i) => {
     const s = line.children[i];
-    if (!s) line.append(Object.assign(document.createElement("span"), { textContent: w }));
-    else if (s.textContent !== w) s.textContent = w;
+    if (s?.textContent === w) return;
+    // a comma more is not another word
+    if (s && bare(s.textContent) === bare(w)) return void (s.textContent = w);
+    const it = Object.assign(document.createElement("span"), { textContent: w });
+    s ? s.replaceWith(it) : line.append(it);
   });
   while (line.children.length > all.length) line.lastElementChild.remove();
 }
@@ -91,6 +95,7 @@ function open() {
   ear = captions({
     hear: one ?? "auto",
     first: awaited,
+    likely: [localStorage.nyxperLast, ...mine],
     read: $("read").value,
     names: names(),
     onwords: ({ words, lang, ms }) => {

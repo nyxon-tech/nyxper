@@ -76,7 +76,9 @@ These numbers are work, not delay. A word also has to be heard before it can be 
 
 ### Telling the language
 
-360 recordings in 30 languages, choosing among everything it knows: right in 46 % after one second, 69 % after two and 89 % after four. So Nyxper does not ask all the time. It stays with the language it is hearing, and only when the speech model itself doubts what it writes does it ask which language this is. That doubt is a good sign: with two recordings in each of 68 languages played to the Persian model, it was sure of Persian, of Tajik, which is close to it, and of English, which it also learnt, and unsure of every other. A finished sentence changes the language only when the other model believes it more. If a meeting only has two languages, say so (`hear: ["fa", "en"]`) and it has less to be wrong about.
+360 recordings in 30 languages, choosing among everything it knows: right in 46 % after one second, 69 % after two and 89 % after four. So Nyxper does not ask all the time. It stays with the language it is hearing, and only when the speech model itself doubts what it writes does it ask which language this is. That doubt is a good sign: with two recordings in each of 68 languages played to the Persian model, it was sure of Persian, of Tajik, which is close to it, and of English, which it also learnt, and unsure of every other. A finished sentence changes the language only when the other model believes it more.
+
+It also starts from what is likely: the languages your browser is set to, and the one you spoke last time. When yours is one of them, it is sure within two seconds in 64 % of the recordings instead of 45 %, with no more of them wrong; any other language is still found. English said to the Persian model comes out in English letters, and that counts as a doubt too. If a meeting only has two languages, say so (`hear: ["fa", "en"]`) and it has less to be wrong about.
 
 ### Noise
 
