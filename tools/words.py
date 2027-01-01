@@ -1,4 +1,4 @@
-"""python3 tools/words.py : the translation models from Mozilla into web/words/, in parts a static host takes (24 MiB)."""
+"""python3 tools/words.py : the translation models from Mozilla into web/words/, in parts of 24 MiB."""
 import hashlib, os, re, sys, time, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 

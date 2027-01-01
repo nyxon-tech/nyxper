@@ -1,8 +1,0 @@
-{
-  // nyxper.nyxon.tech is the folder web/ as it is, after `sh tools/site.sh` (the build command in Cloudflare).
-  "$schema": "https://unpkg.com/wrangler/config-schema.json",
-  "name": "nyxper",
-  "compatibility_date": "2026-12-01",
-  "assets": { "directory": "web" },
-  "routes": [{ "pattern": "nyxper.nyxon.tech", "custom_domain": true }]
-}
