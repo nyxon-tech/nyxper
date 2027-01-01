@@ -178,9 +178,9 @@ new ResizeObserver(() => document.body.classList.contains("live") && down()).obs
 
 /** Can it hear yet? */
 let up = false;
-/** Where a download began, to say how long it takes. */
-let since;
-const begin = () => (since = undefined);
+/** How much was here in the last seconds, to say how long a download takes: a line may be fast now and slow later. */
+let steps = [];
+const begin = () => (steps = []);
 const files = () => needs(coming ?? found ?? speak);
 const inTime = (s) => (s < 55 ? `about ${Math.max(5, Math.ceil(s / 5) * 5)} seconds left` : s < 90 ? "about a minute left" : `about ${Math.round(s / 60)} minutes left`);
 
@@ -190,14 +190,15 @@ function paint() {
   if (!source) return;
   const all = files(), done = here(all), of = size(all);
   if ((!up || coming) && done < of) {
-    since ??= { at: performance.now(), done };
-    const seconds = (performance.now() - since.at) / 1000, speed = (done - since.done) / seconds;
+    const now = performance.now();
+    if (!steps.length || now - steps.at(-1).now > 900) steps = [...steps.slice(-19), { now, done }];
+    const seconds = (now - steps[0].now) / 1000, came = done - steps[0].done;
     const l = coming ?? found;
     $("getting").textContent = !l ? "Getting ready to listen" : speak === "auto" && up ? `That sounds like ${english.of(l)}. Getting it ready` : `Getting ${english.of(l)} ready`;
     $("bar").value = done / of;
     $("got").textContent = `${Math.floor(done / 1e6)} of ${Math.ceil(of / 1e6)} MB`;
     // the first seconds of a line are its slowest: a guess from them would frighten
-    $("left").textContent = seconds > 4 && done - since.done > 1e6 ? inTime((of - done) / speed) : "";
+    $("left").textContent = seconds > 4 && done > 1e6 && came > 0 ? inTime(((of - done) * seconds) / came) : "";
     $("once").textContent = up ? "What you say meanwhile is written when it is here." : "Only this first time. After that it opens at once, even without internet.";
     return show("get");
   }
